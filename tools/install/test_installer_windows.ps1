@@ -362,6 +362,12 @@ try {
         [void][System.Management.Automation.Language.Parser]::ParseFile($pf.FullName, [ref]$tokens, [ref]$parseErrors)
         Assert-True ($parseErrors.Count -eq 0) "AST parse 0 syntax errors: $($pf.Name)"
     }
+    foreach ($scriptPath in @($installScript, $uninstallScript)) {
+        $scriptHelp = Get-Help -Name $scriptPath -Full
+        $name = [System.IO.Path]::GetFileName($scriptPath)
+        Assert-True (-not [string]::IsNullOrWhiteSpace($scriptHelp.description[0].Text)) "Get-Help reads the description for $name"
+        Assert-True (@($scriptHelp.examples.example).Count -ge 2) "Get-Help shows both examples for $name"
+    }
 
     # -----------------------------------------------------------------------
     # 2. Pure unit tests (dot-sourced from install.ps1 & uninstall.ps1)
