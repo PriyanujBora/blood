@@ -34,7 +34,7 @@ namespace cli.internal
 /// - `short` / `long`: one-character short flag (`-d`) / option name (default kebab-case field).
 /// - `alias`: other names an option, flag, count or subcommand answers to (space-separated). A
 ///   leading `+` or `-` makes it an exact token: `alias: "+i -safe"`.
-/// - `negatable`: on a `bool` or `cli.Toggle` flag, also accepts `--no-<long>` setting it false.
+/// - `negatable`: `bool`, `cli.Toggle` and `Option` of either accept `--no-<long>` to set false.
 /// - `negate`: extra negation spellings for one argument (`"-N, --no-line-number"`); on an option
 ///   a negation resets it to its declared initializer.
 /// - `negate_help`: non-empty gives the negation its own `--help` row; `"hidden"` adds none.

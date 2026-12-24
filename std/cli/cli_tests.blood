@@ -2726,6 +2726,23 @@ test "a derived Option<bool> field tells omitted from given" {
     assert cli.parse<cli.tests.Presence>(["--heading"])?.heading == .Some(true)
 }
 
+@derive(cli.Command, Copy)
+pub struct OptionalFlags {
+    @cli.Command(negatable: true) heading: Option<bool>,
+    @cli.Command(negatable: true) color: Option<cli.Toggle>,
+    @cli.Command(default: "false") quiet: Option<bool>,
+}
+
+test "optional bool and Toggle flags distinguish omitted, positive and negative spellings" {
+    let absent = cli.parse<cli.tests.OptionalFlags>([])?
+    assert absent.heading is .None && absent.color is .None
+    assert absent.quiet == .Some(false)
+    let on = cli.parse<cli.tests.OptionalFlags>(["--heading", "--color"])?
+    assert on.heading == .Some(true) && on.color == .Some(cli.Toggle { on: true })
+    let off = cli.parse<cli.tests.OptionalFlags>(["--no-heading", "--no-color"])?
+    assert off.heading == .Some(false) && off.color == .Some(cli.Toggle { on: false })
+}
+
 /// Lossless positional operands through the generic `Value` impls.
 @derive(cli.Command)
 pub struct RawFiles {

@@ -1105,6 +1105,21 @@ test "empty-string default cannot bypass initializer conflict, boolean default, 
     assert command_reason(bad_pair) == "kv: a multi-arity option takes no `default`"
 }
 
+test "optional bool and Toggle flags cannot be positional" {
+    for inner in [std.meta.TyNode.Bool, std.meta.TyNode.Named { def: std.meta.Def { id: 3 }, args: [] }] {
+        let s = command_schema(
+            std.meta.DefShape.Struct { linear: false, fields: [field_at("flag", 1, [abool_cmd("positional", true)])] },
+            [inner.clone(), std.meta.TyNode.Named { def: std.meta.Def { id: 2 }, args: [std.meta.Ty { id: 0 }] }],
+            [],
+            [
+                std.meta.DefInfo { name: "Option", path: "std.Option", has_origin: false, shape: std.meta.DefShape.Other, generic_path: "", type_args: [] },
+                std.meta.DefInfo { name: "Toggle", path: "cli.Toggle", has_origin: false, shape: std.meta.DefShape.Other, generic_path: "", type_args: [] },
+            ],
+        )
+        assert command_reason(s) == "flag: a boolean flag cannot be `positional`"
+    }
+}
+
 test "flag: true on a bool or Toggle field emits an actionable hint" {
     let bool_flag_attr = command_schema(
         std.meta.DefShape.Struct {
