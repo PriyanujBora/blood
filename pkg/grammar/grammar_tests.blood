@@ -8810,6 +8810,37 @@ test "raw regex decodes multi-byte utf-8 literals as single atoms" {
     assert err[0] == BG_ERR_INVALID;
 }
 
+test "number integer multipleOf permits zero fractions across dialects" {
+    for d in [DIALECT_XGRAMMAR, DIALECT_LLGUIDANCE, DIALECT_RFC8259] {
+        let vh = make_rich_test_vocab(d)
+        defer impl_vocab_free(vh)
+        let mw = impl_vocab_mask_words(vh)
+        let schema: [u8] = b"{\"type\":\"number\",\"multipleOf\":10}"
+        assert_schema_cases(
+            vh, mw, schema,
+            ["0", "0.0", "10", "10.00", "-20.000000"],
+            ["10.", "10.1", "1.0", "-5.00", "10.0.0", "00.0"],
+        )
+        if d == DIALECT_XGRAMMAR {
+            assert_schema_cases(vh, mw, schema, ["10.000000"], ["10.0000000", "-0.0"])
+        } else {
+            assert_schema_cases(vh, mw, schema, ["10.0000000", "-0.0"], ["-0.1"])
+        }
+        assert_schema_cases(
+            vh, mw, b"{\"type\":\"number\",\"minimum\":0,\"maximum\":100,\"multipleOf\":10}",
+            ["0.0", "10.0", "100.00"], ["-10.0", "15.0", "110.0"],
+        )
+        assert_schema_cases(
+            vh, mw, b"{\"type\":\"number\",\"exclusiveMinimum\":-4,\"exclusiveMaximum\":4,\"multipleOf\":2.0}",
+            ["-2.0", "0.0", "2.00"], ["-4.0", "4.00", "2.5"],
+        )
+        assert_schema_cases(
+            vh, mw, b"{\"type\":\"integer\",\"multipleOf\":10}",
+            ["0", "10"], ["0.0", "10.0"],
+        )
+    }
+}
+
 test "xgrammar d=0 fractional multipleOf caps trailing zeros at six digits" {
     let .Some(d0_xgr) = compile_fractional_multiple_dfa(2u64, 0u64, DIALECT_XGRAMMAR) else { assert false; return };
     assert dfa_accepts_raw_bytes(d0_xgr, b"0");

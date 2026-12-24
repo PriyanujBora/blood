@@ -352,6 +352,33 @@ priv fn try_enum_fractional_multiples(
     return nfa_to_byte_dfa(nfa_m, root_m, false, 0u32, NO_BOUND)
 }
 
+/// A number with an integral step can spell any accepted integer with a zero fraction.
+/// Share one suffix across all accepting states to preserve the integer range and modulus
+/// checks, including enumerated steps too large for a remainder DFA.
+priv fn with_zero_fraction(move dfa: ByteDfa, dialect: u32) -> Option<ByteDfa> {
+    let dot: u8 = '.'
+    let zero: u8 = '0'
+    let start = dfa.num_states.to_u64()
+    let last = start + if dialect == DIALECT_XGRAMMAR { 6u64 } else { 1u64 }
+    if last >= MAX_DFA_STATES { return .None }
+    for state in 0..start {
+        if (dfa.accept[state] & 1u8) != 0u8 {
+            dfa.trans[state * 256u64 + dot.to_u64()] = start.to_u16()
+        }
+    }
+    dfa.trans.reserve((last - start + 1u64) * 256u64)
+    for state in start..=last {
+        dfa.accept.push(if state == start { 0u8 } else { 1u8 })
+        for _ in 0..256u64 { dfa.trans.push(DFA_DEAD) }
+        if state < last || dialect != DIALECT_XGRAMMAR {
+            let next = if state < last { state + 1u64 } else { state }
+            dfa.trans[state * 256u64 + zero.to_u64()] = next.to_u16()
+        }
+    }
+    dfa.num_states = (last + 1u64).to_u16()
+    .Some(dfa)
+}
+
 /// Compile `type: "number"` with `minimum`/`maximum`/`exclusiveMinimum`/`exclusiveMaximum`/`multipleOf`.
 priv fn compile_num_constraints_dfa(
     has_lo: bool,
@@ -401,7 +428,8 @@ priv fn compile_num_constraints_dfa(
                 if !inc_hi && base == (0i64 - 0x7fff_ffff_ffff_ffffi64) { return .None };
                 ihi = if inc_hi { base } else { base - 1i64 };
             };
-            return compile_int_constraints_dfa(has_lo, ilo, has_hi, ihi, true, m_dec.int_val, dialect)
+            let .Some(int_dfa) = compile_int_constraints_dfa(has_lo, ilo, has_hi, ihi, true, m_dec.int_val, dialect) else { return .None }
+            return with_zero_fraction(move int_dfa, dialect)
         };
         // Enumerate the multiples directly when a bounded range holds at most 256 of them.
         if has_lo && has_hi {
