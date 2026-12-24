@@ -50,7 +50,7 @@ Same as `blood guide std` (regen via `blood.drive.sync_skill_std_doc_main`):
 <!-- BEGIN GENERATED: guide-std -->
 ```text
 Blood std (exact sigs; params borrow unless mut/move; `blood map --sig std/FILE.blood`)
-CLI: provide { std.sys.Host } { let a = std.os.args(); let b = std.bytes.Bytes.new(); let s = try { if a.len() > 0 { std.sys.Fs.read_text(a[0])? } else { while std.sys.Stdio.read_in(mut b)? > 0 {}; b.to_str()? } } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" } }
+CLI: pub fn main() fails { std.sys.IoError, std.Malformed } { provide { std.sys.Host } { let a = std.os.args(); std.sys.Stdio.write_out(if a.len() > 0 { std.sys.Fs.read_text(a[0])? } else { let b = std.bytes.Bytes.new(); while std.sys.Stdio.read_in(mut b)? > 0 {}; b.to_str()? })? } }
 str/std.text ("$x" "${e}"; .clone()->str; s[a..b]->view str traps utf8_boundary; see .chars()/.floor_char_boundary):
   .len()->u64 .byte(u64)->u8 .is_empty()->bool .starts_with(str)->bool .ends_with(str)->bool .contains(str)->bool
   .find(str)/.find_from(str,u64)->u64 fails { NotFound } mut .push(str)

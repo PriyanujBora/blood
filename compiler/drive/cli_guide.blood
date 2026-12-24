@@ -20,7 +20,7 @@ priv const GUIDE_PKG_SOURCE: str = "namespace app;\n@derive(Copy)\npub struct Po
 pub const GUIDE_STD_BYTE_CAP: u64 = 5120
 
 /// One-line CLI host snippet shared by `blood guide` and `blood guide std`.
-priv const GUIDE_HOST_CLI: str = "CLI: provide { std.sys.Host } { let a = std.os.args(); let b = std.bytes.Bytes.new(); let s = try { if a.len() > 0 { std.sys.Fs.read_text(a[0])? } else { while std.sys.Stdio.read_in(mut b)? > 0 {}; b.to_str()? } } catch { std.sys.IoError { .. } => \"\", std.Malformed { .. } => \"\" } }"
+priv const GUIDE_HOST_CLI: str = "CLI: pub fn main() fails { std.sys.IoError, std.Malformed } { provide { std.sys.Host } { let a = std.os.args(); std.sys.Stdio.write_out(if a.len() > 0 { std.sys.Fs.read_text(a[0])? } else { let b = std.bytes.Bytes.new(); while std.sys.Stdio.read_in(mut b)? > 0 {}; b.to_str()? })? } }"
 
 priv const GUIDE_STD_ROOTS: str = "std(Vec,Map,Set,Option,Result,bytes,text,json,num,math,slice,iter,hash,ord,path,fs_ops,os,sys,time,rand,tasks,test,meta),bind,cli,ws"
 

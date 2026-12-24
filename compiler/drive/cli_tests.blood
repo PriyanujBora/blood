@@ -517,6 +517,9 @@ test "blood guide std: NoStore overview pointer, <=5KB typed std card, JSON, and
         assert card.text.contains("fails { std.sys.IoError, Malformed }") && card.text.contains("fails { Malformed, std.Overflow }")
         assert card.text.contains("move x:T") && card.text.contains("move b:Bytes") && card.text.contains("move fd:std.os.Fd")
         assert card.text.contains("provide { std.sys.Host }") && card.text.contains("try { f()? }")
+        let cli = "CLI: pub fn main() fails { std.sys.IoError, std.Malformed }"
+        assert ov.text.contains(cli) && card.text.contains(cli)
+        assert !card.text.contains("std.Malformed { .. } => \"\"")
         assert card.text.contains("env(str)->str needs { std.sys.Env } fails { NotFound }")
 
         let card_j = drive_run_default(mut disk, ["guide", "std", "--json"], "nonexistent-store", id.clone())
