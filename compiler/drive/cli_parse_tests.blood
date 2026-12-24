@@ -1878,6 +1878,22 @@ test "cli_parse: blood test --slowest requires a positive integer and rejects --
     }
 }
 
+test "cli_parse: conflicting flags quote only the supplied options in argument order" {
+    let cases: Vec<(Vec<str>, str)> = [
+        (["show", "--sig", "--expanded", "app.f"], "--sig --expanded"),
+        (["show", "--json", "--callers", "--all", "--docs", "app.f"], "--callers --docs"),
+        (["show", "--docs", "--sig", "--callers", "app.f"], "--docs --sig --callers"),
+        (["test", "--show-output", "--seed", "1", "app.t"], "--show-output"),
+        (["test", "--all-reaching", "--seed", "1", "app.t"], "--all-reaching"),
+        (["test", "--show-output", "--seed", "1", "--all-reaching", "app.t"], "--show-output --all-reaching"),
+    ]
+    for (argv, want) in cases {
+        assert try { let _ = pa(argv)?; false } catch {
+            e => e is CliError.BadOperand { arg, .. } && arg == want
+        }
+    }
+}
+
 test "cli_parse: show --docs combines with --sig and rejects --callers/--expanded" {
     assert pa(["show", "--docs", "app.f"])?.cmd is Command.Show { mode: ShowMode.Docs, .. }
     assert pa(["show", "--sig", "--docs", "app.f"])?.cmd is Command.Show { mode: ShowMode.Docs, .. }

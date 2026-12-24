@@ -255,6 +255,11 @@ priv struct SplitFlags {
     saw_sep: bool = false
 }
 
+priv fn conflicting_flags(split: SplitFlags, candidates: Vec<str>) -> str {
+    let flags = [flag.clone() for (flag, _) in split.ordered if candidates.contains(flag)]
+    std.text.join(flags, " ")
+}
+
 priv fn lookup_flag(specs: Vec<FlagSpec>, name: str) -> Option<FlagKind> {
     for sp in specs {
         if sp.name == name { break Option<FlagKind>.Some(sp.kind) }
@@ -472,7 +477,10 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) -> 
                 fail CliError.BadOperand { verb: verb.clone(), arg: "--kind", want: "--kind requires --callers", refusal: true }
             }
             let modes: u64 = (if has_sig || has_docs { 1u64 } else { 0u64 }) + (if has_exp { 1u64 } else { 0u64 }) + (if has_callers { 1u64 } else { 0u64 })
-            if modes > 1u64 { fail CliError.BadOperand { verb: verb.clone(), arg: "--sig --docs --callers --expanded", want: "only one of --sig/--docs, --callers or --expanded" } }
+            if modes > 1u64 {
+                let arg = conflicting_flags(split, ["--sig", "--docs", "--callers", "--expanded"])
+                fail CliError.BadOperand { verb: verb.clone(), arg, want: "only one of --sig/--docs, --callers or --expanded" }
+            }
             let mode = if has_exp { ShowMode.Expanded } else if has_callers { ShowMode.Callers } else if has_docs { ShowMode.Docs } else if has_sig { ShowMode.Sig } else { ShowMode.Full }
             let word = split.values.lookup("--kind") ?? "all"
             let callers_kind = callers_kind_of(word) ?? fail CliError.BadOperand { verb: verb.clone(), arg: word, want: "--kind calls, types, traits, impls or all" }
@@ -2150,7 +2158,8 @@ fn test_request(verb: str, split: SplitFlags) -> TestRequest fails { CliError } 
         }
     }
     if (!(cases is .Default) || trace) && (all_reaching || show_output) {
-        fail CliError.BadOperand { verb: verb.clone(), arg: "--all-reaching/--show-output", want: "ordinary execution for these options" }
+        let arg = conflicting_flags(split, ["--all-reaching", "--show-output"])
+        fail CliError.BadOperand { verb: verb.clone(), arg, want: "ordinary execution for these options" }
     }
     let timeout = parse_timeouts(verb, split.repeats.lookup("--timeout") ?? [])?
     if (!(cases is .Default) || trace) && timeout.default_ms is Option.Some {
