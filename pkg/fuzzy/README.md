@@ -45,6 +45,9 @@ non_ascii_folds, boundary_after_u8, byte_skip_rank, line_start_back`.
 
 Per-term syntax matches `fzf`: `'exact` substring, `'boundary'` exact (bounded by edges or scalars
 outside Unicode L | N; `_` is boundary), `^prefix`, `suffix$`, `^whole$`, `!foo` inverse-exact, `!'foo` inverse-fuzzy, else fuzzy.
+In `rank_lines`, `^` skips leading Unicode whitespace and `$` skips trailing Unicode whitespace
+unless the term starts or ends with whitespace on that same side. For example, `^fn` matches an
+indented function and `^\ fn` requires a literal space before `fn`.
 Trailing `$` strips from multi-byte terms before quote checks; paired quotes select boundary only when
 `len > 2` before exactness inversion (`''` literal `'`; `'foo'`/`!'foo'` boundary even under
 `Exact`/`!`); lone leading `'` flips default exactness (under `Exact`, `'foo` is fuzzy, while `!foo` stays inverse-exact and `!'foo` inverse-fuzzy). Only `\ ` decodes to ASCII space; `\t`, `\|`, and trailing `\` stay literal, while raw ASCII tab/newline/form-feed/CR separate terms.

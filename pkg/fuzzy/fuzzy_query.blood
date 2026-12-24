@@ -1019,22 +1019,51 @@ priv fn term_order_by_tier(terms: [Term]) -> Vec<u64> {
     order
 }
 
+/// As in bfzf, an anchor skips whitespace only if the term leaves that edge implicit.
+/// Return byte offsets so each term can score its own window without copying the line.
+@inline
+priv fn rank_window(t: Term, line: str) -> (u64, u64) {
+    let lo = 0u64
+    let hi = line.len()
+    if (t.kind is .Prefix || t.kind is .Whole) && !std.text.is_whitespace(std.text.decode_char(t.text, 0).c) {
+        while lo < hi {
+            let d = std.text.decode_char(line, lo)
+            if !std.text.is_whitespace(d.c) { break }
+            lo += d.len
+        }
+    }
+    if t.kind is .Suffix || t.kind is .Whole {
+        let end = t.text.floor_char_boundary(t.text.len() - 1)
+        if !std.text.is_whitespace(std.text.decode_char(t.text, end).c) {
+            while hi > lo {
+                let at = line.floor_char_boundary(hi - 1)
+                if !std.text.is_whitespace(std.text.decode_char(line, at).c) { break }
+                hi = at
+            }
+        }
+    }
+    (lo, hi)
+}
+
 /// Every term's score summed, or `None` when one of them rejects the line.
 /// Evaluates `terms` in `order` (cheaper anchored checks before fuzzy DP), rejects impossible
 /// minimum-length matches in `O(1)` before scanning `line`, and checks `line` ASCII-ness lazily
 /// only when a term actually needs it (`fold && has_ascii_sk`).
 @inline @overflow(wrap)
-priv fn rank_one(mut m: Matcher, terms: [Term], order: [u64], mut preps: Vec<TermPrep>, line: [u8]) -> Option<i64> {
+priv fn rank_one(mut m: Matcher, terms: [Term], order: [u64], mut preps: Vec<TermPrep>, raw: str) -> Option<i64> {
+    let bytes: [u8] = raw
     let total: i64 = 0i64
     let ascii_state: u8 = 0u8
     for oi in 0..order.len() {
         let i: u64 = order[oi]
         let tp: TermPrep = preps[i]
         let tlen: u64 = terms[i].text.len()
-        if folded_min_len(tp, tlen) > line.len() {
+        if folded_min_len(tp, tlen) > raw.len() {
             if terms[i].negate { continue }
             return .None
         }
+        let (lo, hi) = rank_window(terms[i], raw)
+        let line = bytes[lo..hi]
         let line_ascii: bool = if !tp.need_hay_ascii {
             true
         } else if ascii_state != 0u8 {
@@ -1053,7 +1082,7 @@ priv fn rank_one(mut m: Matcher, terms: [Term], order: [u64], mut preps: Vec<Ter
                 },
                 TermKind.Whole => if line.len() == tlen {
                     let ok: bool = std.bytes.is_ascii(line)
-                    ascii_state = if ok { 1u8 } else { 2u8 }
+                    if line.len() == raw.len() { ascii_state = if ok { 1u8 } else { 2u8 } }
                     ok
                 } else {
                     false
@@ -1216,7 +1245,8 @@ priv fn rank_ascii_single(
 /// The lines `query` keeps, best first: score descending, then the shorter line, then input
 /// order, cut to `limit` lines (`0` keeps every match), with plain terms substrings when
 /// `mode` is [[QueryMode.Exact]]. An empty query keeps every line, shorter first, which is what
-/// a picker shows before anyone types.
+/// a picker shows before anyone types. `^` and `$` ignore Unicode whitespace at the anchored
+/// edge unless the term itself has whitespace there. Ties use the original line length.
 pub fn Matcher.rank_lines(mut m: Matcher, query: str, lines: [str], limit: u64, mode: QueryMode) -> Vec<Ranked> {
     m.q_lps.clear()
     m.q_nf.clear()
@@ -1260,7 +1290,10 @@ pub fn Matcher.rank_lines(mut m: Matcher, query: str, lines: [str], limit: u64, 
         let is_edge: bool = n > 0u64 && tp.is_ascii && !tp.invalid_utf8 && (anc is Anchor.Prefix || anc is Anchor.Suffix)
         let is_suf: bool = anc is Anchor.Suffix
         for i in 0u64..lines.len() {
-            let line: [u8] = lines[i]; let l: u64 = line.len()
+            let (lo, hi) = rank_window(tv[0], lines[i])
+            let bytes: [u8] = lines[i]
+            let line = bytes[lo..hi]
+            let l = line.len()
             let hit: Option<AnchorHit> = if is_edge {
                 if n > l { .None } else if tp.need_hay_ascii && !anchor_region_ascii(line, n, anc) {
                     anchor_hit_with(mut m, mut tp, needle, line, false, anc, true, no_lps, no_nf, no_lps)
@@ -1282,7 +1315,7 @@ pub fn Matcher.rank_lines(mut m: Matcher, query: str, lines: [str], limit: u64, 
                 anchor_hit_with(mut m, mut tp, needle, line, la, anc, true, no_lps, no_nf, no_lps)
             }
             if hit is .Some(hh) {
-                let cand: Scored = Scored { index: i, score: anchor_hit_score(line, hh, n), len: l }
+                let cand: Scored = Scored { index: i, score: anchor_hit_score(line, hh, n), len: bytes.len() }
                 if use_heap { push_top(mut kept, cand, limit) } else { kept.push(cand) }
             }
         }
@@ -1295,9 +1328,8 @@ pub fn Matcher.rank_lines(mut m: Matcher, query: str, lines: [str], limit: u64, 
         let order: Vec<u64> = term_order_by_tier(tv)
         let ov: [u64] = order.view_of()
         for i in 0..lines.len() {
-            let line: [u8] = lines[i]
-            if rank_one(mut m, tv, ov, mut preps, line) is .Some(score) {
-                let cand: Scored = Scored { index: i, score: score, len: line.len }
+            if rank_one(mut m, tv, ov, mut preps, lines[i]) is .Some(score) {
+                let cand: Scored = Scored { index: i, score: score, len: lines[i].len() }
                 if use_heap { push_top(mut kept, cand, limit) } else { kept.push(cand) }
             }
         }

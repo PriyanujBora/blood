@@ -678,6 +678,24 @@ priv fn assert_anchor_pins(mut m: Matcher, needle: [u8], line: [u8], fold: CaseF
     }
 }
 
+/// Compute candidate boundaries independently by scanning scalars from left to right.
+priv fn ref_rank_window(tm: Term, line: str) -> (u64, u64) {
+    let left = tm.kind is .Prefix || tm.kind is .Whole
+    let right = tm.kind is .Suffix || tm.kind is .Whole
+    let first = line.len()
+    let last = 0u64
+    for (at, c) in line.char_indices() {
+        if !std.text.is_whitespace(c) {
+            if first == line.len() { first = at }
+            last = at + std.text.scalar_len(line.byte(at))
+        }
+    }
+    let lo = if left && !std.text.is_whitespace(std.text.decode_char(tm.text, 0).c) { first } else { 0u64 }
+    let end = tm.text.floor_char_boundary(tm.text.len() - 1)
+    let hi = if right && !std.text.is_whitespace(std.text.decode_char(tm.text, end).c) { last } else { line.len() }
+    (lo, std.num.max<u64>(lo, hi))
+}
+
 /// Plain filter-score-insertion-sort model of `Matcher.rank_lines`.
 priv fn ref_rank_lines(mode: CaseMode, query: str, lines: [str], limit: u64, qmode: QueryMode) -> Vec<Ranked> {
     let terms = parse_terms(query, qmode)
@@ -702,8 +720,11 @@ priv fn ref_rank_lines(mode: CaseMode, query: str, lines: [str], limit: u64, qmo
                         .Suffix => .Suffix,
                         _ => .Whole,
                     }
-                    match ref_anchor_hit(tm.text, lines[i], cf, anc) {
-                        .Some(h) => .Some(anchor_hit_score(lines[i], h, tm.text.len())),
+                    let (lo, hi) = ref_rank_window(tm, lines[i])
+                    let bytes: [u8] = lines[i]
+                    let window = bytes[lo..hi]
+                    match ref_anchor_hit(tm.text, window, cf, anc) {
+                        .Some(h) => .Some(anchor_hit_score(window, h, tm.text.len())),
                         .None => .None,
                     }
                 },
@@ -2760,6 +2781,26 @@ test "rank_lines matches the filter-score-sort model on seeded queries and corpo
         let want = ref_rank_lines(mode, query, lines.view_of(), lim, qmode)
         assert_ranked_eq("rank_model", got.view_of(), want.view_of())
     }
+}
+
+test "rank_lines ignores whitespace only at query anchors unless explicitly requested" {
+    let lines: [str; 5] = ["apple", "  apple", "apple  ", "pineapple", "fig"]
+    assert order("^apple", lines) == [0, 1, 2]
+    assert order("^apple$", lines) == [0, 1, 2]
+    let suffix = order("apple$", lines)
+    suffix.sort()
+    assert suffix == [0, 1, 2, 3]
+    assert order("!^apple", lines) == [4, 3]
+    assert order("!apple$", lines) == [4]
+    assert order("^apple apple$", lines).len() == 3
+    assert order("^\\ apple", lines).len() == 0
+    assert order("apple\\ $", lines).len() == 0
+    assert order("^\\ apple\\ $", [" apple ", "apple", "  apple  "]) == [0]
+    assert order_mode("^k$", ["", "\t ", "\u{2003}\u{212a}\u{a0}", " k"], .Exact) == [3, 2]
+    assert order("^k k$", ["\t\u{212a}\u{2003}", "kilo", "ik"]) == [0]
+    assert order("^\u{a0}a$", ["\u{a0}a ", "a", " \u{a0}a"]) == [0]
+    // Only rank_lines interprets query syntax. Literal anchors still use the original bytes.
+    assert anchored("apple", " apple", .Smart, .Prefix) is .None
 }
 
 test "rank_lines pins tie-breaks, limits, anchors, negation, and cross-width fast paths" {
