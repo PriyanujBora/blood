@@ -2075,6 +2075,22 @@ function Remove-BloodFileNonRecursive {
     # 5. Clean v1 install in bracketed/spaced/Unicode root + NTFS rollback safety
     # -----------------------------------------------------------------------
     Write-Host "==> [5/7] Clean v1 install in bracketed/spaced/Unicode root & NTFS rollback safety"
+    # Set-Location changes PowerShell's location independently of the process directory.
+    $relativeDir = [System.IO.Path]::GetDirectoryName($pkg1.ArchivePath)
+    $relativeName = "relative [install] " + [guid]::NewGuid().ToString('N')
+    $relativeExe = Join-Path $relativeDir "$relativeName\bin\blood.exe"
+    Push-Location -LiteralPath $relativeDir
+    try {
+        $relativeArchive = [System.IO.Path]::GetFileName($pkg1.ArchivePath)
+        $relativeChecksums = [System.IO.Path]::GetFileName($pkg1.ChecksumsPath)
+        [void](Invoke-BloodInstall -ArchivePath $relativeArchive -ChecksumsPath $relativeChecksums -InstallRoot $relativeName -NoPathUpdate -SkipDoctor)
+        Assert-True (Test-Path -LiteralPath $relativeExe) "Relative archive, checksums and new install root resolve under the PowerShell location"
+        [void](Invoke-BloodUninstall -InstallRoot $relativeName -NoPathUpdate)
+        Assert-True (-not (Test-Path -LiteralPath $relativeExe)) "Relative uninstall root resolves under the PowerShell location"
+    } finally {
+        Pop-Location
+    }
+
     $installRoot = Join-Path $WorkDir ("install [live] " + [char]0x03BB)
     $v1Run = Invoke-PwshSubprocess -Arguments @(
         "-File", $installScript,

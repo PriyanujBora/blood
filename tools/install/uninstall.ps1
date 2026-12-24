@@ -33,6 +33,16 @@ $ErrorActionPreference = "Stop"
 # Pure helpers (safe to unit-test by dot-sourcing tools/install/uninstall.ps1)
 # ---------------------------------------------------------------------------
 
+function Resolve-BloodFileSystemPath {
+    param([string]$Path)
+    # Resolve relative to PowerShell's location, even for a new install root.
+    $provider = $null
+    $drive = $null
+    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path, [ref]$provider, [ref]$drive)
+    if ($provider.Name -ne 'FileSystem') { throw "Expected a file system path: $Path" }
+    return [System.IO.Path]::GetFullPath($full)
+}
+
 function Remove-BloodTrailingSeparators {
     <#
     .SYNOPSIS
@@ -1370,7 +1380,7 @@ function Invoke-BloodUninstall {
 
     $resolvedRoot = ""
     if (-not [string]::IsNullOrWhiteSpace($InstallRoot)) {
-        $resolvedRoot = [System.IO.Path]::GetFullPath($InstallRoot)
+        $resolvedRoot = Resolve-BloodFileSystemPath -Path $InstallRoot
     } elseif ($PSScriptRoot -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot ".blood-install-manifest.json"))) {
         $resolvedRoot = [System.IO.Path]::GetFullPath($PSScriptRoot)
     } elseif ($PSScriptRoot -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot "bin\blood.exe"))) {

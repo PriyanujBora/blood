@@ -67,6 +67,16 @@ $ErrorActionPreference = "Stop"
 # Pure helpers (safe to unit-test by dot-sourcing tools/install/install.ps1)
 # ---------------------------------------------------------------------------
 
+function Resolve-BloodFileSystemPath {
+    param([string]$Path)
+    # Resolve relative to PowerShell's location, even for a new install root.
+    $provider = $null
+    $drive = $null
+    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path, [ref]$provider, [ref]$drive)
+    if ($provider.Name -ne 'FileSystem') { throw "Expected a file system path: $Path" }
+    return [System.IO.Path]::GetFullPath($full)
+}
+
 function Normalize-BloodPathSegment {
     param([string]$Segment)
     if ($null -eq $Segment) { return "" }
@@ -1683,7 +1693,7 @@ function Invoke-BloodInstall {
     $resolvedRoot = if ([string]::IsNullOrWhiteSpace($InstallRoot)) {
         [System.IO.Path]::GetFullPath($defaultRoot)
     } else {
-        [System.IO.Path]::GetFullPath($InstallRoot)
+        Resolve-BloodFileSystemPath -Path $InstallRoot
     }
     Assert-BloodSupportedInstallRoot -Root $resolvedRoot
 
@@ -1727,12 +1737,12 @@ function Invoke-BloodInstall {
         $resolvedVersion = $Version
 
         if (-not [string]::IsNullOrWhiteSpace($ArchivePath)) {
-            $localArchive = [System.IO.Path]::GetFullPath($ArchivePath)
+            $localArchive = Resolve-BloodFileSystemPath -Path $ArchivePath
             if (-not (Test-Path -LiteralPath $localArchive)) {
                 throw "Archive not found: $localArchive"
             }
             if (-not [string]::IsNullOrWhiteSpace($ChecksumsPath)) {
-                $localChecksums = [System.IO.Path]::GetFullPath($ChecksumsPath)
+                $localChecksums = Resolve-BloodFileSystemPath -Path $ChecksumsPath
             } else {
                 $localChecksums = Join-Path ([System.IO.Path]::GetDirectoryName($localArchive)) "SHA256SUMS.txt"
             }
