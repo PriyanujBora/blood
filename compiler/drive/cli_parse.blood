@@ -980,6 +980,9 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) -> 
                 let want = "$bad cannot combine with --docs and --sig/--outline/--hotspots/--smells/--deps"
                 fail CliError.BadOperand { verb: verb.clone(), arg: bad, want, refusal: true }
             }
+            if sig && all {
+                fail CliError.BadOperand { verb: verb.clone(), arg: "--all", want: "--all cannot combine with --sig", refusal: true }
+            }
             if docs && deps && !sig && !outline && !hotspots && !smells {
                 fail CliError.BadOperand { verb: verb.clone(), arg: "--docs", want: "--docs cannot combine with --deps alone (add --sig, --outline, --hotspots or --smells)", refusal: true }
             }
@@ -1017,6 +1020,9 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) -> 
             // `--sig` answers for a location (file, bare directory, package or the whole repo), so
             // every positional names a path and the definition-glob `defs_mode` never takes it.
             let defs_mode = !sig_mode && (kind_name != "" || names_only || all || files.len() > 0 || patterns.len() > 0 || has_in)
+            if limit.is_some() && (defs_mode || !(deps || hotspots || smells)) {
+                fail CliError.BadOperand { verb: verb.clone(), arg: "--limit", want: "--limit only applies to --deps, --hotspots or --smells reports", refusal: true }
+            }
             if defs_mode {
                 let pats: Vec<str> = if patterns.len() == 0 { ["*"] } else { patterns }
                 let paths: Vec<str> = split.repeats.lookup("--in") ?? []

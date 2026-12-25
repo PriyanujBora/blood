@@ -1381,7 +1381,7 @@ priv fn sample_argv_for_flag(verb: str, flag: str) -> Vec<str> {
     }
     if verb == "map" {
         if flag == "--kind" { return ["map", "--kind", "fn"] }
-        if flag == "--limit" { return ["map", "--limit", "5"] }
+        if flag == "--limit" { return ["map", "--deps", "--limit", "5"] }
         if flag == "--in" { return ["map", "--in", "pkg"] }
         if flag == "--file" { return ["map", "--file", "a.blood"] }
         return ["map", flag.clone()]
@@ -2140,6 +2140,30 @@ test "cli_parse: blood test accepts repeated post-verb global flags with last wi
         assert try { let _ = pa(argv)?; false } catch {
             e => e is CliError.BadOperand { verb: "test", .. }
         }
+    }
+}
+
+test "cli_parse: map rejects options that the selected report would ignore" {
+    let cases: Vec<Vec<str>> = [
+        ["map", "--limit", "1"],
+        ["map", "--in", "src", "--limit", "1"],
+        ["map", "--names", "--in", "src", "--limit=1"],
+        ["map", "--kind", "fn", "--limit", "1"],
+        ["map", "--all", "--limit", "1"],
+        ["map", "--sig", "--in", "src", "--limit", "1"],
+        ["map", "--outline", "--limit", "1"],
+        ["map", "--deps", "--names", "--limit", "1"],
+    ]
+    for argv in cases {
+        assert try { let _ = pa(argv)?; false } catch {
+            e => e is CliError.BadOperand { verb: "map", arg: "--limit", refusal: true, .. }
+        }
+    }
+    assert try { let _ = pa(["map", "--sig", "--in", "src", "--all"])?; false } catch {
+        e => e is CliError.BadOperand { verb: "map", arg: "--all", refusal: true, .. }
+    }
+    for report in ["--deps", "--hotspots", "--smells"] {
+        assert pa(["map", report.clone(), "--limit", "1"])?.cmd is Command.Query { cmd: QueryCmd.Map { req } } && req.limit is Option.Some(1u64)
     }
 }
 
