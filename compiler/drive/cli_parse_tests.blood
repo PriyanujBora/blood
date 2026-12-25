@@ -2561,6 +2561,11 @@ test "cli_parse: build --emit selects output kind, conflicts with legacy flags, 
         _ => assert false
     }
 
+    match pa(["build", "app.main", "--emit-ir", "--emit", "staticlib", "-o", "ir-out"])?.cmd {
+        Command.Build { kind, emit_ir, .. } => assert kind is blood.drive_core.LinkKind.StaticLib && emit_ir
+        _ => assert false
+    }
+
     // Downstream `--emit-header`, `--rt-prefix` and `--pgo` checks apply identically to `--emit`.
     match pa(["build", "app.main", "-o", "out", "--emit=cdylib", "--emit-header", "a.h"])?.cmd {
         Command.Build { kind, emit_header, .. } => assert kind is blood.drive_core.LinkKind.CDylib && emit_header == Option.Some("a.h")
@@ -2589,7 +2594,7 @@ test "cli_parse: build --emit selects output kind, conflicts with legacy flags, 
         _ => ?
     }
 
-    // `--emit` cannot combine with the legacy output-kind flags, nor `--emit=ir` with `--emit-ir`.
+    // `--emit` cannot combine with the legacy output-kind flags.
     let legacy_conflicts: Vec<Vec<str>> = [
         ["build", "app.main", "-o", "out", "--emit=exe", "--export-rt"],
         ["build", "app.main", "-o", "out", "--emit=exe", "--dylib"],
@@ -2603,9 +2608,17 @@ test "cli_parse: build --emit selects output kind, conflicts with legacy flags, 
             _ => ?
         }
     }
-    assert try { let _ = pa(["build", "app.main", "--emit=ir", "--emit-ir", "-o", "dir"])?; false } catch {
-        CliError.BadOperand { verb: "build", arg: "--emit", want, refusal: true } => want == "--emit=ir cannot combine with --emit-ir"
-        _ => ?
+    for kind in ["exe", "dylib", "ir"] {
+        let conflicts: Vec<Vec<str>> = [
+            ["build", "app.main", "--emit=$kind", "--emit-ir", "-o", "dir"],
+            ["build", "app.main", "--emit-ir", "--emit", kind.clone(), "-o", "dir"],
+        ]
+        for argv in conflicts {
+            assert try { let _ = pa(argv)?; false } catch {
+                CliError.BadOperand { verb: "build", arg: "--emit", want, refusal: true } => want == "--emit=$kind cannot combine with --emit-ir"
+                _ => ?
+            }
+        }
     }
 
     // `--emit` is advertised; internal/legacy flags stay parsed but are hidden from build's help.

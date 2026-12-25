@@ -602,8 +602,10 @@ priv fn parse_verb_operands(kind: CommandVerb, verb: str, split: SplitFlags) -> 
                         } else if emit_kind != "exe" {
                             fail CliError.BadOperand { verb: verb.clone(), arg: emit_kind, want: "exe, dylib, cdylib, staticlib or ir" }
                         }
-                        if emit_val_ir && split.switches.contains("--emit-ir") {
-                            fail CliError.BadOperand { verb: verb.clone(), arg: "--emit", want: "--emit=ir cannot combine with --emit-ir", refusal: true }
+                        // IR export preserves C library entry points for cdylib and staticlib.
+                        // Other kinds resolve to executable IR in qv2_build_shape.
+                        if split.switches.contains("--emit-ir") && !(has_cdylib || has_staticlib) {
+                            fail CliError.BadOperand { verb: verb.clone(), arg: "--emit", want: "--emit=$emit_kind cannot combine with --emit-ir", refusal: true }
                         }
                     }
                     if has_staticlib && pgo is Option.Some(pm) && !(pm is blood.drive_core.PgoMode.Off) {
