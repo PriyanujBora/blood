@@ -49,6 +49,25 @@ test "landmine AssertlessTest counts a ? and a check call as checks" {
     assert !name_checks("conform")
     assert !name_checks("property")
     assert !name_checks("compare")
+    assert !name_checks("std.u64.checked_add")
+    assert !name_checks("checked_sub")
+    assert !name_checks("demo.checksum")
+    assert !name_checks("demo.expected_total")
+    assert !name_checks("std.sim.CutSweep.checks")
+    assert !name_checks("demo.assertions")
+    assert !name_checks("demo.verified")
+    assert name_checks("demo.assert_ok")
+    assert name_checks("demo.expect_eq")
+    assert name_checks("demo.check_all")
+    assert name_checks("demo.verify_ok")
+}
+
+test "landmine AssertlessTest and ConditionalAssert require word boundaries on check prefixes" {
+    let src = "namespace demo; priv fn checksum(x: u64) -> u64 { x + 1 } priv fn expected_total(x: u64) -> u64 { x } test \"t_checked\" { let _ = 1u64.checked_add(2) ?? 0 } test \"t_checksum\" { let _ = checksum(1) } test \"t_expected\" { let _ = expected_total(1) } test \"t_cond\" { let s: u64 = 1; if s > 100 { assert s == 101 } else { let _ = checksum(2) } }"
+    assert landmine_parsed_count(src, 2, RuleId.AssertlessTest)? == 1
+    assert landmine_parsed_count(src, 3, RuleId.AssertlessTest)? == 1
+    assert landmine_parsed_count(src, 4, RuleId.AssertlessTest)? == 1
+    assert landmine_parsed_count(src, 5, RuleId.ConditionalAssert)? == 1
 }
 
 test "landmine ConditionalAssert flags a test whose only check sits in a branch" {

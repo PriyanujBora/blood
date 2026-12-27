@@ -238,20 +238,26 @@ priv const VERIFY_NON_CHECK_NAMES: [str; 4] = [
     "verify.ReachTracker.check_all",
 ]
 
-priv fn name_has_check_prefix(name: str) -> bool {
-    let start = leaf_start(name)
-    str_starts_with_at(name, start, "assert")
-        || str_starts_with_at(name, start, "expect")
-        || str_starts_with_at(name, start, "check")
-        || str_starts_with_at(name, start, "verify")
+priv fn name_has_check_word(name: str, start: u64, word: str) -> bool {
+    if !str_starts_with_at(name, start, word) { return false }
+    let end = start + word.len
+    end == name.len || name.byte(end) == '_'
 }
 
-/// Whether `name`'s last dotted segment starts with `assert`, `expect`, `check`, or `verify`
-/// (excluding `VERIFY_NON_CHECK_NAMES`, `pkg/verify`'s pure/non-asserting entry points),
-/// or `name` is a failing `std.test` outcome helper (`STD_TEST_OUTCOME_NAMES` except
-/// `STD_TEST_SKIP_NAME`, excluded so flow-insensitive helper scans do not treat conditional skip
-/// guards as checks) or one of `pkg/verify`'s fail-by-default assertion drivers (`verify.property`,
-/// `verify.compare`, or asserting `verify.Spec.*` methods).
+priv fn name_has_check_prefix(name: str) -> bool {
+    let start = leaf_start(name)
+    name_has_check_word(name, start, "assert")
+        || name_has_check_word(name, start, "expect")
+        || name_has_check_word(name, start, "check")
+        || name_has_check_word(name, start, "verify")
+}
+
+/// Whether `name`'s last dotted segment is `assert`, `expect`, `check`, or `verify` as a whole
+/// word or `_`-delimited prefix (excluding `VERIFY_NON_CHECK_NAMES`, `pkg/verify`'s
+/// pure/non-asserting entry points), or `name` is a failing `std.test` outcome helper
+/// (`STD_TEST_OUTCOME_NAMES` except `STD_TEST_SKIP_NAME`, excluded so flow-insensitive helper
+/// scans do not treat conditional skip guards as checks) or one of `pkg/verify`'s fail-by-default
+/// assertion drivers (`verify.property`, `verify.compare`, or asserting `verify.Spec.*` methods).
 priv fn name_checks(name: str) -> bool {
     if name != STD_TEST_SKIP_NAME && is_std_test_outcome(name) { return true }
     for i in 0..VERIFY_NON_CHECK_NAMES.len() {
