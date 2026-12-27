@@ -210,8 +210,20 @@ priv fn new_needs_shell_quote_in(flavor: std.path.PathFlavor, path: str) -> bool
     false
 }
 
+priv fn new_win_double_quote_safe(path: str) -> bool {
+    let bs: [u8] = path
+    for i in 0..bs.len() {
+        let b = bs[i]
+        if b == '"' || b == '$' || b == '`' { return false }
+    }
+    true
+}
+
 priv fn new_shell_quote_in(flavor: std.path.PathFlavor, path: str) -> str {
     if !new_needs_shell_quote_in(flavor, path) { return path.clone() }
+    if flavor is std.path.PathFlavor.Windows && new_win_double_quote_safe(path) {
+        return "\"$path\""
+    }
     let bs: [u8] = path
     let out = std.bytes.Bytes.with_capacity(bs.len() + 4u64)
     out.push_byte('\'')
