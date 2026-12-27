@@ -17,8 +17,9 @@
 /// close (below) read the same policy.
 namespace blood.query;
 
-/// How deep a root's provider graph may nest before it reads as a cycle.
-pub const ENTRY_WIRE_DEPTH: u32 = 8
+/// How deep an acyclic provider graph may nest before the root walk stops for stack safety.
+/// Actual cycles are detected directly on the active recursion path regardless of depth.
+pub const ENTRY_WIRE_DEPTH: u32 = 128
 
 /// The lineage one written reference of `def` lands on through its own slot table, or None for a
 /// reference that is not external or a slot nothing resolved.
@@ -216,9 +217,14 @@ pub fn entry_service_sig_gate(sig: blood.Sig, name: str, label: str, auth: Entry
     EntryServiceGate.Wire
 }
 
-/// The refusal for a provider graph nested past `ENTRY_WIRE_DEPTH`.
+/// The refusal for a cyclic default-layer graph on a program root's `needs`.
+pub fn entry_cycle_text(label: str) -> str {
+    "the program root's `needs` form a cycle through `${label}`: no layer a root builds may need itself"
+}
+
+/// The refusal for an acyclic provider graph nested past `ENTRY_WIRE_DEPTH`.
 pub fn entry_depth_text() -> str {
-    "the program root's `needs` name more than 8 layers deep: a provider graph that long is a cycle, and no layer a root builds may need itself"
+    "the program root's `needs` nest more than ${ENTRY_WIRE_DEPTH} layers deep"
 }
 
 /// The refusal for a provider layer that only a `provide` can build (`entry_layer_sig_buildable`).
@@ -406,6 +412,8 @@ priv fn entry_wire_owner<R: blood_core.Reads + FrontReads>(
     depth: u32,
     label: str,
     root_need: str,
+    mut visiting: Vec<blood_core.DefId>,
+    mut built: Map<blood_core.DefId, u32>,
     mut plan: Vec<EntryPlanRow>,
 ) -> Vec<Option<u32>> fails { blood_core.ReadFault, EntryNeed } {
     let bounds: Vec<Option<u32>> = []
@@ -448,7 +456,7 @@ priv fn entry_wire_owner<R: blood_core.Reads + FrontReads>(
                 }
                 let lname = entry_name(mut ctx, layer_id)?
                 let led_from: view str = if depth == 0u32 { name } else { root_need }
-                let at = entry_wire_layer(mut ctx, layer_id, lname, led_from, auth, root_meta, root_pkg, depth, mut plan)?
+                let at = entry_wire_layer(mut ctx, layer_id, lname, led_from, auth, root_meta, root_pkg, depth, mut visiting, mut built, mut plan)?
                 bounds.push(Option.Some(at))
             }
             _ => fail EntryNeed.Unresolved { service: name }
@@ -466,8 +474,16 @@ priv fn entry_wire_layer<R: blood_core.Reads + FrontReads>(
     root_meta: Option<blood.PkgMeta>,
     root_pkg: str,
     depth: u32,
+    mut visiting: Vec<blood_core.DefId>,
+    mut built: Map<blood_core.DefId, u32>,
     mut plan: Vec<EntryPlanRow>,
 ) -> u32 fails { blood_core.ReadFault, EntryNeed } {
+    if visiting.contains(layer_id) {
+        fail EntryNeed.Denied { text: entry_cycle_text(label) }
+    }
+    if built.get_cloned(layer_id) is .Some(existing) {
+        return existing
+    }
     let .Some(lrow) = entry_sig_row(mut ctx, layer_id)? else {
         fail EntryNeed.Unresolved { service: label.clone() }
     }
@@ -475,7 +491,9 @@ priv fn entry_wire_layer<R: blood_core.Reads + FrontReads>(
         fail EntryNeed.Denied { text: entry_unbuildable_text(label, root_need) }
     }
     let next_dep_ffi = root_meta is .Some(rm) && dep_item_ffi_granted(mut ctx, rm, root_pkg, layer_id)?
-    let inner_bounds = entry_wire_owner(mut ctx, lrow, auth, root_meta, root_pkg, next_dep_ffi, depth + 1u32, label, root_need, mut plan)?
+    visiting.push(layer_id)
+    let inner_bounds = entry_wire_owner(mut ctx, lrow, auth, root_meta, root_pkg, next_dep_ffi, depth + 1u32, label, root_need, mut visiting, mut built, mut plan)?
+    let _ = visiting.try_pop()
     let inner: Vec<u32> = []
     for b in inner_bounds {
         match b {
@@ -486,6 +504,7 @@ priv fn entry_wire_layer<R: blood_core.Reads + FrontReads>(
     let index = plan.len()
     if index > std.u32.MAX.to_u64() { fail EntryNeed.Denied { text: entry_plan_overflow_text() } }
     plan.push(EntryPlanRow { lin: as_lineage(layer_id), inner })
+    built.insert(layer_id, index.to_u32())
     index.to_u32()
 }
 
@@ -499,7 +518,9 @@ priv fn entry_wire_root<R: blood_core.Reads + FrontReads>(
 ) -> EntryWires fails { blood_core.ReadFault } {
     try {
         let plan: Vec<EntryPlanRow> = []
-        let bounds = entry_wire_owner(mut ctx, owner_row, auth, root_meta, root_pkg, false, 0u32, "", "", mut plan)?
+        let visiting: Vec<blood_core.DefId> = []
+        let built = Map.new<blood_core.DefId, u32>()
+        let bounds = entry_wire_owner(mut ctx, owner_row, auth, root_meta, root_pkg, false, 0u32, "", "", mut visiting, mut built, mut plan)?
         EntryWires.Complete { plan, bounds }
     } catch {
         EntryNeed.Unresolved { service } => EntryWires.Refused { fault: EntryNeed.Unresolved { service } }

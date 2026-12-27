@@ -965,3 +965,83 @@ test "k2 entry needs: priv fn main is callable by a helper while pub fn main sta
         }
     }
 }
+
+test "k2 entry needs: acyclic chain deeper than 8 layers wires while real cycles are refused" {
+    let chain_src = """
+namespace app;
+service S1 default L1 { fn v() -> u64; }
+service S2 default L2 { fn v() -> u64; }
+service S3 default L3 { fn v() -> u64; }
+service S4 default L4 { fn v() -> u64; }
+service S5 default L5 { fn v() -> u64; }
+service S6 default L6 { fn v() -> u64; }
+service S7 default L7 { fn v() -> u64; }
+service S8 default L8 { fn v() -> u64; }
+service S9 default L9 { fn v() -> u64; }
+service S10 default L10 { fn v() -> u64; }
+service S11 default L11 { fn v() -> u64; }
+service S12 default L12 { fn v() -> u64; }
+layer L1: S1 needs { S2 } { fn v() -> u64 { S2.v() + 1u64 } }
+layer L2: S2 needs { S3 } { fn v() -> u64 { S3.v() + 1u64 } }
+layer L3: S3 needs { S4 } { fn v() -> u64 { S4.v() + 1u64 } }
+layer L4: S4 needs { S5 } { fn v() -> u64 { S5.v() + 1u64 } }
+layer L5: S5 needs { S6 } { fn v() -> u64 { S6.v() + 1u64 } }
+layer L6: S6 needs { S7 } { fn v() -> u64 { S7.v() + 1u64 } }
+layer L7: S7 needs { S8 } { fn v() -> u64 { S8.v() + 1u64 } }
+layer L8: S8 needs { S9 } { fn v() -> u64 { S9.v() + 1u64 } }
+layer L9: S9 needs { S10 } { fn v() -> u64 { S10.v() + 1u64 } }
+layer L10: S10 needs { S11 } { fn v() -> u64 { S11.v() + 1u64 } }
+layer L11: S11 needs { S12 } { fn v() -> u64 { S12.v() + 1u64 } }
+layer L12: S12 { fn v() -> u64 { 1u64 } }
+pub fn main() -> u8 needs { S1 } { if S1.v() == 12u64 { 0u8 } else { 1u8 } }
+"""
+    let diamond_src = """
+namespace app;
+service Leaf default LLeaf { fn v() -> u64; }
+service Left default LLeft { fn v() -> u64; }
+service Right default LRight { fn v() -> u64; }
+service Top default LTop { fn v() -> u64; }
+layer LLeaf: Leaf { fn v() -> u64 { 3u64 } }
+layer LLeft: Left needs { Leaf } { fn v() -> u64 { Leaf.v() + 1u64 } }
+layer LRight: Right needs { Leaf } { fn v() -> u64 { Leaf.v() + 2u64 } }
+layer LTop: Top needs { Left, Right } { fn v() -> u64 { Left.v() + Right.v() } }
+pub fn main() -> u8 needs { Top } { if Top.v() == 9u64 { 0u8 } else { 1u8 } }
+"""
+    let cycle_src = """
+namespace app;
+service A default LA { fn v() -> u64; }
+service B default LB { fn v() -> u64; }
+layer LA: A needs { B } { fn v() -> u64 { B.v() } }
+layer LB: B needs { A } { fn v() -> u64 { A.v() } }
+pub fn main() -> u8 needs { A } { if A.v() == 0u64 { 0u8 } else { 1u8 } }
+"""
+    let pkgs: Vec<(str, blood.PkgMeta)> = [
+        ("std", k2en_std_pkg())
+        ("app", k2en_pkg("app", .User, true, 0u32, false, "app.main"))
+    ]
+    provide { std.sim.SimDisk } {
+        provide { std.sys.SimFs, std.sys.Process.Test } {
+            k2en_init()?
+            assert k2en_check_fault(pkgs.clone(), k2en_default_units([], chain_src.clone()), "app:app.main", .Access, .Cold)? is .None
+            let closed = k2en_close_with(pkgs.clone(), k2en_default_units([], chain_src), "app:app.main", .Incremental)?
+            assert k2en_entry_impls(closed) == 12u64
+        }
+    }
+    provide { std.sim.SimDisk } {
+        provide { std.sys.SimFs, std.sys.Process.Test } {
+            k2en_init()?
+            assert k2en_check_fault(pkgs.clone(), k2en_default_units([], diamond_src.clone()), "app:app.main", .Access, .Cold)? is .None
+            let closed = k2en_close_with(pkgs.clone(), k2en_default_units([], diamond_src), "app:app.main", .Incremental)?
+            assert k2en_entry_impls(closed) == 4u64
+        }
+    }
+    provide { std.sim.SimDisk } {
+        provide { std.sys.SimFs, std.sys.Process.Test } {
+            k2en_init()?
+            assert k2en_sw_contains(
+                k2en_check_fault(pkgs, k2en_default_units([], cycle_src), "app:app.main", .Access, .Cold)?,
+                ["form a cycle through `app.LA`", "may need itself"],
+            )
+        }
+    }
+}
