@@ -18,6 +18,23 @@ priv fn set_hits(hits: Vec<cli.Hit>, arg: u64) -> u64 {
     c
 }
 
+/// The number of user-typed (non-`expand`-injected) occurrences of `arg` that are set right now,
+/// clearing on `--no-<option>` resets. Used by duplicate checking so `expand` shorthands can
+/// repeat or be overridden by an explicit flag without tripping `Duplicate`.
+priv fn typed_set_hits(hits: Vec<cli.Hit>, arg: u64) -> u64 {
+    let c: u64 = 0
+    for h in hits {
+        if h.arg.id.to_u64() == arg {
+            if h.reset {
+                c = 0
+            } else if h.origin is HitOrigin.Typed {
+                c += 1
+            }
+        }
+    }
+    c
+}
+
 /// Whether `arg` is set right now, the state `require`/`conflicts` read: a later reset clears a
 /// value option, and a flag's last hit decides it, so a `--no-<flag>` spelling ("false") turns
 /// the flag off instead of counting as a use.

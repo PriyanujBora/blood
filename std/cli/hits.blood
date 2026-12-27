@@ -6,8 +6,12 @@ namespace cli
 priv enum Pending {
     None,
     Completions,
-    Values { arg: u64, shown: str, need: u64, collected: Vec<std.bytes.Bytes> },
-    StrValues { arg: u64, shown: str, need: u64, collected: Vec<str> },
+    Values { arg: u64, shown: str, need: u64, collected: Vec<std.bytes.Bytes>, origin: HitOrigin },
+    StrValues { arg: u64, shown: str, need: u64, collected: Vec<str>, origin: HitOrigin },
+}
+
+priv fn hit_origin_of(arg_no: u64) -> HitOrigin {
+    if arg_no == 0u64 { HitOrigin.Expanded } else { HitOrigin.Typed }
 }
 
 /// A single-value option given twice without `last_wins`.
@@ -16,8 +20,10 @@ priv fn duplicate_hit(s: cli.Spec, cmd: u64, arg: u64, shown: str) -> cli.Usage 
 }
 
 /// Whether `arg` may accept another occurrence; fails on a forbidden duplicate unless `early_ok`.
-priv fn allow_hit(s: cli.Spec, hits: Vec<cli.Hit>, cmd: u64, arg: u64, shown: str, early_ok: bool) -> bool fails { cli.Usage } {
-    if !arg_last_wins(s.args[arg]) && at_most_once(s.args[arg].kind) && set_hits(hits, arg) > 0 {
+/// `expand`-injected occurrences do not count as duplicate user-typed uses so shorthands like
+/// `-p` (`expand: "--color=always ..."`) can repeat (`-p -p`) or be overridden (`-p --color never`).
+priv fn allow_hit(s: cli.Spec, hits: Vec<cli.Hit>, cmd: u64, arg: u64, shown: str, origin: HitOrigin, early_ok: bool) -> bool fails { cli.Usage } {
+    if (origin is HitOrigin.Typed) && !arg_last_wins(s.args[arg]) && at_most_once(s.args[arg].kind) && typed_set_hits(hits, arg) > 0 {
         if early_ok { return false }
         fail duplicate_hit(s, cmd, arg, shown)
     }
@@ -90,10 +96,11 @@ priv fn hit(
     text: Option<str>,
     shown: str,
     arg_no: u64,
+    origin: HitOrigin,
     early_ok: bool,
 ) fails { cli.Usage } {
-    if !allow_hit(s, hits, cmd, arg, shown, early_ok)? { return }
-    hits.push(cli.Hit { arg: at_arg(arg), text: text.clone(), shown: shown.clone(), arg_no })
+    if !allow_hit(s, hits, cmd, arg, shown, origin, early_ok)? { return }
+    hits.push(cli.Hit { arg: at_arg(arg), text: text.clone(), shown: shown.clone(), arg_no, origin })
 }
 
 priv fn hit_raw_values(
@@ -104,9 +111,10 @@ priv fn hit_raw_values(
     move values: Vec<std.bytes.Bytes>,
     shown: str,
     arg_no: u64,
+    origin: HitOrigin,
     early_ok: bool,
 ) fails { cli.Usage } {
-    if !allow_hit(s, hits, cmd, arg, shown, early_ok)? { return }
+    if !allow_hit(s, hits, cmd, arg, shown, origin, early_ok)? { return }
     let first_text: Option<str> = if values.len() > 0 { try_utf8_opt(values[0].view_of()) } else { .None }
     let first_raw: Option<std.bytes.Bytes> = if values.len() > 0 { .Some(std.mem.take(mut values[0])) } else { .None }
     let extra_cap: u64 = if values.len() > 1 { values.len() - 1 } else { 0 }
@@ -122,7 +130,7 @@ priv fn hit_raw_values(
         }
         raw_extra.push(std.mem.take(mut values[k]))
     }
-    hits.push(cli.Hit { arg: at_arg(arg), text: first_text, shown: shown.clone(), extra, arg_no, raw: first_raw, raw_extra })
+    hits.push(cli.Hit { arg: at_arg(arg), text: first_text, shown: shown.clone(), extra, arg_no, origin, raw: first_raw, raw_extra })
 }
 
 priv fn hit_str_values(
@@ -133,16 +141,17 @@ priv fn hit_str_values(
     move values: Vec<str>,
     shown: str,
     arg_no: u64,
+    origin: HitOrigin,
     early_ok: bool,
 ) fails { cli.Usage } {
-    if !allow_hit(s, hits, cmd, arg, shown, early_ok)? { return }
+    if !allow_hit(s, hits, cmd, arg, shown, origin, early_ok)? { return }
     let first_text: Option<str> = if values.len() > 0 { .Some(std.mem.take(mut values[0])) } else { .None }
     let extra_cap: u64 = if values.len() > 1 { values.len() - 1 } else { 0 }
     let extra: Vec<str> = Vec.with_capacity(extra_cap)
     for k in 1..values.len() {
         extra.push(std.mem.take(mut values[k]))
     }
-    hits.push(cli.Hit { arg: at_arg(arg), text: first_text, shown: shown.clone(), extra, arg_no })
+    hits.push(cli.Hit { arg: at_arg(arg), text: first_text, shown: shown.clone(), extra, arg_no, origin })
 }
 
 /// Records one 1-arity UTF-8 value occurrence of `arg`, splitting on its `delimiter` without
@@ -155,12 +164,13 @@ priv fn push_str_value(
     move val: str,
     arg_no: u64,
     shown: str,
+    origin: HitOrigin,
     early_ok: bool,
 ) fails { cli.Usage } {
-    if !allow_hit(s, hits, cmd, arg, shown, early_ok)? { return }
+    if !allow_hit(s, hits, cmd, arg, shown, origin, early_ok)? { return }
     let delim: str = s.args[arg].opts.delimiter
     if delim.len == 0 {
-        hits.push(cli.Hit { arg: at_arg(arg), text: .Some(val), shown: shown.clone(), arg_no })
+        hits.push(cli.Hit { arg: at_arg(arg), text: .Some(val), shown: shown.clone(), arg_no, origin })
         return
     }
     let vb: [u8] = val
@@ -185,7 +195,7 @@ priv fn push_str_value(
     } else {
         extra.push(val[start..val.len].clone())
     }
-    hits.push(cli.Hit { arg: at_arg(arg), text: .Some(first), shown: shown.clone(), extra, arg_no })
+    hits.push(cli.Hit { arg: at_arg(arg), text: .Some(first), shown: shown.clone(), extra, arg_no, origin })
 }
 
 /// Splits `raw_slice` on `delim` in `[u8]` space (single element when `delim` is empty).
@@ -219,15 +229,16 @@ priv fn push_raw_value(
     shown: str,
     allow_raw: bool,
     saw_unknown_opt: bool,
+    origin: HitOrigin,
     early_ok: bool,
 ) fails { cli.Usage } {
     if !slot_accepts_raw(s.args[arg], 0u64, allow_raw, saw_unknown_opt) {
         let val: str = require_utf8_slice(s, cmd, arg_no, base_off, raw_slice)?
-        push_str_value(s, mut hits, cmd, arg, move val, arg_no, shown, early_ok)?
+        push_str_value(s, mut hits, cmd, arg, move val, arg_no, shown, origin, early_ok)?
         return
     }
     let parts: Vec<std.bytes.Bytes> = split_raw_tokens(s.args[arg].opts.delimiter, raw_slice)
-    hit_raw_values(s, mut hits, cmd, arg, move parts, shown, arg_no, early_ok)?
+    hit_raw_values(s, mut hits, cmd, arg, move parts, shown, arg_no, origin, early_ok)?
 }
 
 /// Records a negation of `arg`: a reset with `.None` text for a value-taking option, a reset with
@@ -244,10 +255,11 @@ priv fn push_negation(
 ) fails { cli.Usage } {
     let a = s.args[arg]
     let text = negation_text(a)
+    let origin = hit_origin_of(arg_no)
     if arg_negates_as_reset(a) {
-        hits.push(cli.Hit { arg: at_arg(arg), text, shown: shown.clone(), reset: true, arg_no })
+        hits.push(cli.Hit { arg: at_arg(arg), text, shown: shown.clone(), reset: true, arg_no, origin })
     } else {
-        hit(s, mut hits, cmd, arg, text, shown, arg_no, early_ok)?
+        hit(s, mut hits, cmd, arg, text, shown, arg_no, origin, early_ok)?
     }
 }
 
@@ -429,6 +441,7 @@ priv fn apply_opt_take(
     inline_at: u64,
     arg_no: u64,
 ) fails { cli.Usage } {
+    let origin = hit_origin_of(arg_no)
     match take {
         OptTake.Flag => (),
         OptTake.Inline { more } => {
@@ -437,12 +450,12 @@ priv fn apply_opt_take(
                     let val: str = tok_str[inline_at..tok_str.len].clone()
                     push_str_value(
                         spec, mut ms.hits, cmd, arg, move val,
-                        arg_no, shown, ms.early_info.is_some(),
+                        arg_no, shown, origin, ms.early_info.is_some(),
                     )?
                 } else {
                     push_raw_value(
                         spec, mut ms.hits, cmd, arg, tok_bytes[inline_at..tok_bytes.len],
-                        arg_no, inline_at, shown, ms.allow_raw, ms.saw_unknown_opt, ms.early_info.is_some(),
+                        arg_no, inline_at, shown, ms.allow_raw, ms.saw_unknown_opt, origin, ms.early_info.is_some(),
                     )?
                 }
             } else if ms.from_str {
@@ -451,6 +464,7 @@ priv fn apply_opt_take(
                     shown: shown.clone(),
                     need: more + 1u64,
                     collected: [tok_str[inline_at..tok_str.len].clone()],
+                    origin,
                 }
             } else {
                 let inline_bytes: [u8] = tok_bytes[inline_at..tok_bytes.len]
@@ -462,6 +476,7 @@ priv fn apply_opt_take(
                     shown: shown.clone(),
                     need: more + 1u64,
                     collected: [owned_raw_bytes(inline_bytes)],
+                    origin,
                 }
             }
         },
@@ -469,14 +484,14 @@ priv fn apply_opt_take(
             let fb: str = spec.args[arg].opts.default_missing.clone()
             push_str_value(
                 spec, mut ms.hits, cmd, arg, move fb,
-                arg_no, shown, ms.early_info.is_some(),
+                arg_no, shown, origin, ms.early_info.is_some(),
             )?
         },
         OptTake.Words { need } => {
             if ms.from_str {
-                ms.pending = Pending.StrValues { arg, shown: shown.clone(), need, collected: [] }
+                ms.pending = Pending.StrValues { arg, shown: shown.clone(), need, collected: [], origin }
             } else {
-                ms.pending = Pending.Values { arg, shown: shown.clone(), need, collected: [] }
+                ms.pending = Pending.Values { arg, shown: shown.clone(), need, collected: [], origin }
             }
         },
     }
@@ -508,29 +523,29 @@ priv fn handle_pending_value(
                 }
             }
         },
-        Pending.StrValues { arg, shown, need, collected } => {
+        Pending.StrValues { arg, shown, need, collected, origin } => {
             if need <= 1 && collected.len() == 0 {
                 let val: str = tok_str.clone()
-                push_str_value(spec, mut ms.hits, cmd, arg, move val, arg_no, shown, ms.early_info.is_some())?
+                push_str_value(spec, mut ms.hits, cmd, arg, move val, arg_no, shown, origin, ms.early_info.is_some())?
             } else {
                 collected.push(tok_str.clone())
                 if collected.len() >= need {
-                    hit_str_values(spec, mut ms.hits, cmd, arg, move collected, shown, arg_no, ms.early_info.is_some())?
+                    hit_str_values(spec, mut ms.hits, cmd, arg, move collected, shown, arg_no, origin, ms.early_info.is_some())?
                 } else {
-                    ms.pending = Pending.StrValues { arg, shown, need, collected }
+                    ms.pending = Pending.StrValues { arg, shown, need, collected, origin }
                 }
             }
         },
-        Pending.Values { arg, shown, need, collected } => {
+        Pending.Values { arg, shown, need, collected, origin } => {
             let slot_idx: u64 = collected.len()
             if need <= 1 && slot_idx == 0 {
                 if tok_is_utf8 {
                     let val: str = tok_str.clone()
-                    push_str_value(spec, mut ms.hits, cmd, arg, move val, arg_no, shown, ms.early_info.is_some())?
+                    push_str_value(spec, mut ms.hits, cmd, arg, move val, arg_no, shown, origin, ms.early_info.is_some())?
                 } else {
                     push_raw_value(
                         spec, mut ms.hits, cmd, arg, tok_bytes, arg_no, 0u64, shown,
-                        ms.allow_raw, ms.saw_unknown_opt, ms.early_info.is_some(),
+                        ms.allow_raw, ms.saw_unknown_opt, origin, ms.early_info.is_some(),
                     )?
                 }
             } else {
@@ -539,9 +554,9 @@ priv fn handle_pending_value(
                 }
                 collected.push(owned_raw_bytes(tok_bytes))
                 if collected.len() >= need {
-                    hit_raw_values(spec, mut ms.hits, cmd, arg, move collected, shown, arg_no, ms.early_info.is_some())?
+                    hit_raw_values(spec, mut ms.hits, cmd, arg, move collected, shown, arg_no, origin, ms.early_info.is_some())?
                 } else {
-                    ms.pending = Pending.Values { arg, shown, need, collected }
+                    ms.pending = Pending.Values { arg, shown, need, collected, origin }
                 }
             }
         },
@@ -560,8 +575,9 @@ priv fn handle_long_flag(
     tok_str: str,
     arg_no: u64,
 ) fails { cli.Usage } {
+    let origin = hit_origin_of(arg_no)
     if !parts.has_inline {
-        hit(spec, mut ms.hits, cmd, arg, .None, shown, arg_no, ms.early_info.is_some())?
+        hit(spec, mut ms.hits, cmd, arg, .None, shown, arg_no, origin, ms.early_info.is_some())?
         return
     }
     let extra: str = if tok_is_utf8 {
@@ -582,7 +598,7 @@ priv fn handle_long_flag(
                 })
             }
         } else {
-            hit(spec, mut ms.hits, cmd, arg, .Some(extra), shown, arg_no, ms.early_info.is_some())?
+            hit(spec, mut ms.hits, cmd, arg, .Some(extra), shown, arg_no, origin, ms.early_info.is_some())?
         }
     } else if !ms.early_info.is_some() {
         fail usage_error(spec, cli.ParseError.UnexpectedValue {

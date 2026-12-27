@@ -455,7 +455,7 @@ priv fn handle_match_step(
             } else {
                 require_utf8_slice(spec, st.cmd, arg_no, 0u64, tok_bytes)?
             }
-            hit(spec, mut ms.hits, st.cmd, arg, .None, shown, arg_no, ms.early_info.is_some())?
+            hit(spec, mut ms.hits, st.cmd, arg, .None, shown, arg_no, hit_origin_of(arg_no), ms.early_info.is_some())?
             if !budget_ok {
                 fail expand_budget_error(spec, st.cmd)
             }
@@ -527,7 +527,7 @@ priv fn handle_match_step(
         },
         StepEvent.ShortFlag { arg, at, next, budget_ok } => {
             let unit: str = short_unit_str(spec, st.cmd, arg_no, tok_bytes, tok_is_utf8, tok_str, at, next)?
-            hit(spec, mut ms.hits, st.cmd, arg, .None, "-$unit", arg_no, ms.early_info.is_some())?
+            hit(spec, mut ms.hits, st.cmd, arg, .None, "-$unit", arg_no, hit_origin_of(arg_no), ms.early_info.is_some())?
             if !budget_ok {
                 fail expand_budget_error(spec, st.cmd)
             }

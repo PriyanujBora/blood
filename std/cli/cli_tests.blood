@@ -2770,6 +2770,57 @@ test "-pa val gives -a its value before -p's expansion runs" {
     assert cli.count_hits(m, cli.ROOT_CMD, "pretty") == 1
 }
 
+@derive(cli.Command, std.Eq)
+priv struct ExpandOverrideProbe {
+    priv color: Option<std.sys.ColorMode>,
+    @cli.Command(short: "n")
+    priv line_number: bool,
+    @cli.Command(short: "p", expand: "--color=always --line-number")
+    priv pretty: bool,
+}
+
+test "expand shorthand repeats and overrides single-value target without tripping duplicate" {
+    let over = cli.parse<cli.tests.ExpandOverrideProbe>(["-p", "--color", "never"])?
+    assert over.color == .Some(std.sys.ColorMode.Never) && over.line_number && over.pretty
+
+    let after = cli.parse<cli.tests.ExpandOverrideProbe>(["--color", "never", "-p"])?
+    assert after.color == .Some(std.sys.ColorMode.Always) && after.line_number && after.pretty
+
+    let repeated = cli.parse<cli.tests.ExpandOverrideProbe>(["-p", "-p"])?
+    assert repeated.color == .Some(std.sys.ColorMode.Always) && repeated.line_number && repeated.pretty
+
+    // Two explicit typed occurrences of `--color` are still refused, even with `-p` in between.
+    let dup = try {
+        let _ = cli.parse<cli.tests.ExpandOverrideProbe>(["--color", "never", "--color", "auto"])?
+        ""
+    } catch {
+        cli.Usage { message, .. } => cli.tests.head(message)
+    }
+    assert dup == "the argument '--color <COLOR>' cannot be used multiple times"
+
+    let dup_around = try {
+        let _ = cli.parse<cli.tests.ExpandOverrideProbe>(["--color", "never", "-p", "--color", "auto"])?
+        ""
+    } catch {
+        cli.Usage { message, .. } => cli.tests.head(message)
+    }
+    assert dup_around == "the argument '--color <COLOR>' cannot be used multiple times"
+
+    // An `expand` target that takes its value from the next argv word also counts as expanded.
+    let s = cli.root("proxy", "")
+    let _ = cli.arg(mut s, cli.ROOT_CMD, "proxy", cli.Kind.Flag, cli.Attrs {
+        role: cli.ArgRole.Flag { long: "proxy" },
+        opts: cli.ArgOptions { expand: ["--exclude"] },
+    })
+    let _ = cli.arg(mut s, cli.ROOT_CMD, "exclude", cli.Kind.Maybe, cli.Attrs {
+        role: cli.ArgRole.Option { long: "exclude" },
+    })
+    let m1 = cli.matches(s.clone(), ["--proxy", "foo", "--exclude", "bar"])?
+    assert cli.texts(m1, cli.ROOT_CMD, "exclude") == ["foo", "bar"]
+    let m2 = cli.matches(s, ["--proxy", "foo", "--proxy", "bar"])?
+    assert cli.texts(m2, cli.ROOT_CMD, "exclude") == ["foo", "bar"]
+}
+
 /// A flag that expands to itself.
 priv fn self_expand() -> cli.Spec {
     let s = cli.root("loop", "")

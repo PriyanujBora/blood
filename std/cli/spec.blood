@@ -63,6 +63,14 @@ pub struct Spec {
     error_style: cli.ErrorStyle = cli.ErrorStyle.Clap,
 }
 
+/// Whether a recorded hit came directly from a user-typed argv word or from an `expand`
+/// shorthand injection.
+@derive(Copy, std.Eq)
+priv enum HitOrigin {
+    Typed,
+    Expanded,
+}
+
 /// One occurrence given on the command line: the argument's id ([[cli.Spec.field]] names its
 /// field), its first value text (`None` for a bare flag), the exact spelling the user typed,
 /// whether a positional appeared after `--`, any additional tokens consumed by a multi-arity
@@ -75,6 +83,7 @@ pub struct Hit {
     priv extra: Vec<str> = [],
     priv reset: bool = false,
     arg_no: u64 = 0,
+    priv origin: HitOrigin = HitOrigin.Typed,
     priv raw: Option<std.bytes.Bytes> = .None,
     priv raw_extra: Vec<std.bytes.Bytes> = [],
 }
