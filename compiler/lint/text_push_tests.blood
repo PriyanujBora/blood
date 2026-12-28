@@ -1643,3 +1643,51 @@ test "UnsafeTextPushByte: guard and binder budget exhaustion stay scoped to loca
     let s_or_rhs_b = wrap(ahdr, "c: u8", "if (${or129}) || { ${pb}; true } { () }")
     assert tp_unsafe_count_at(s_or_rhs_b, 2)? == 1
 }
+
+test "UnsafeTextPushByte: push_call_bound rejects user lookalikes and accepts std folds and casts" {
+    let hdr = "namespace std;\npub fn std.u8.to_u64(x: u8) -> u64 { 0u64 }\npub fn std.u64.to_u8(x: u64) -> u8 { 0u8 }\nnamespace std.text;\npub fn push_byte(mut s: str, b: u8) { () }\npub fn ascii_lower(b: u8) -> u8 { b }\npub fn ascii_upper(b: u8) -> u8 { b }\nnamespace demo;\nfn ascii_lower(_b: u8) -> u8 { 200u8 }\nfn ascii_upper(_b: u8) -> u8 { 200u8 }\nfn to_u8(_b: u8) -> u8 { 200u8 }\nfn to_u64(_b: u8) -> u64 { 200u64 }\n@derive(Copy) struct Fake {}\nfn Fake.to_u8(_f: Fake) -> u8 { 200u8 }\nfn Fake.ascii_lower(_f: Fake) -> u8 { 200u8 }\n"
+    let target: u32 = 12
+    let trust_fold: fn(LintSubject) -> LintSubject = { sub =>
+        let rows = [i for i in 0..sub.env.names.len() if is_std_ascii_fold_name(sub.env.names[i])]
+        LintSubject { env_trusted_ascii_preds: rows, ..sub.clone() }
+    }
+    let bad_cases: Vec<(str, str)> = [
+        ("user ascii_lower", "fn probe(mut out: str) { std.text.push_byte(mut out, ascii_lower(65u8)) }"),
+        ("user ascii_upper", "fn probe(mut out: str) { std.text.push_byte(mut out, ascii_upper(65u8)) }"),
+        ("user to_u8", "fn probe(mut out: str) { std.text.push_byte(mut out, to_u8(65u8)) }"),
+        ("user to_u64.to_u8", "fn probe(mut out: str) { std.text.push_byte(mut out, to_u64(65u8).to_u8()) }"),
+        ("method Fake.to_u8", "fn probe(mut out: str) { let f = Fake {}; std.text.push_byte(mut out, f.to_u8()) }"),
+        ("method Fake.ascii_lower", "fn probe(mut out: str) { let f = Fake {}; std.text.push_byte(mut out, f.ascii_lower()) }"),
+    ]
+    for (label, tail) in bad_cases {
+        let got = LintReport.count_rule(lint(trust_fold(tp_unsealed_subject("${hdr}${tail}", target)?), LintConfig.empty()), RuleId.UnsafeTextPushByte)
+        std.r#test.assert_msg(got == 1, "$label: got $got, want 1")
+    }
+    // Untrusted `std.text.ascii_lower` fails closed without provenance.
+    let fold_src = "${hdr}fn probe(mut out: str) { std.text.push_byte(mut out, std.text.ascii_lower(65u8)) }"
+    let fold_sub = tp_unsealed_subject(fold_src, target)?
+    assert LintReport.count_rule(lint(fold_sub.clone(), LintConfig.empty()), RuleId.UnsafeTextPushByte) == 1
+    // Trusted `std.text.ascii_lower` / `ascii_upper` preserve ASCII bounds on ASCII input.
+    assert LintReport.count_rule(lint(trust_fold(fold_sub), LintConfig.empty()), RuleId.UnsafeTextPushByte) == 0
+    let upper_src = "${hdr}fn probe(mut out: str) { std.text.push_byte(mut out, std.text.ascii_upper(97u8)) }"
+    assert LintReport.count_rule(lint(trust_fold(tp_unsealed_subject(upper_src, target)?), LintConfig.empty()), RuleId.UnsafeTextPushByte) == 0
+    // Canonical primitive integer casts remain accepted on unsealed drafts.
+    let cast_src = "${hdr}fn probe(mut out: str) { std.text.push_byte(mut out, 65u8.to_u64().to_u8()) }"
+    assert tp_unsealed_unsafe_count(cast_src, target)? == 0
+    // Direct check of `push_cfg_cast_unsigned_bits` for `Op.Intrinsic { row: .Cast }`.
+    let cg = blood.cfg.Cfg { entry: blood.Ordinal.of(0u64) }
+    cg.types = blood.Types { nodes: [
+        blood.TyNode.Int { signed: false, bits: 8u8 },
+        blood.TyNode.Int { signed: false, bits: 64u8 },
+        blood.TyNode.Int { signed: true, bits: 32u8 },
+        blood.TyNode.Float { bits: 64u8 },
+    ] }
+    let t_u8 = blood.push_id(mut cg.temps, blood.Ordinal.of(0u64))
+    let t_u64 = blood.push_id(mut cg.temps, blood.Ordinal.of(1u64))
+    let t_i32 = blood.push_id(mut cg.temps, blood.Ordinal.of(2u64))
+    let t_f64 = blood.push_id(mut cg.temps, blood.Ordinal.of(3u64))
+    assert push_cfg_cast_unsigned_bits(cg, t_u64, blood.cfg.Arg.Temp { temp: t_u8 }) == 64u8
+    assert push_cfg_cast_unsigned_bits(cg, t_u8, blood.cfg.Arg.Temp { temp: t_u64 }) == 8u8
+    assert push_cfg_cast_unsigned_bits(cg, t_u8, blood.cfg.Arg.Temp { temp: t_f64 }) == 0u8
+    assert push_cfg_cast_unsigned_bits(cg, t_i32, blood.cfg.Arg.Temp { temp: t_u8 }) == 0u8
+}

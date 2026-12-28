@@ -543,6 +543,8 @@ priv struct PushIndex {
     cfg_ready: bool = false
     text_recv: Set<u32> = Set.new<u32>()
     call_recv_read: Map<u32, bool> = Map.new<u32, bool>()
+    call_names: Map<u32, str> = Map.new<u32, str>()
+    cast_bits: Map<u32, u8> = Map.new<u32, u8>()
     bin_shapes: Map<u64, u8> = Map.new<u64, u8>()
     mut_slots: Map<u64, u64> = Map.new<u64, u64>()
     mut_entries: Vec<PushMutEntry> = []
@@ -606,7 +608,41 @@ priv fn push_mark_recv_read(mut call_recv_read: Map<u32, bool>, span: u32, is_re
     }
 }
 
-priv fn push_collect_cfg_in(g: blood.cfg.Cfg, fuel: u32, mut cfg_stamp: u64, mut call_seen: Map<u32, u64>, mut text_recv: Set<u32>, mut bin_shapes: Map<u64, u8>, mut call_recv_read: Map<u32, bool>) {
+priv fn push_record_call_name(mut call_names: Map<u32, str>, span: u32, move name: str) {
+    match call_names.get_view(span) {
+        .None => call_names.insert(span, move name)
+        .Some(prev) => if prev != name && prev != "" { call_names.insert(span, "") }
+    }
+}
+
+priv fn push_cfg_slot_name(env: blood.Sigs, slot: u16) -> str {
+    let si = slot.to_u64()
+    if si >= env.slot.len() { return "" }
+    let row = env.slot[si].to_u64()
+    if row >= env.names.len() { return "" }
+    env.names[row].clone()
+}
+
+priv fn push_record_cast_bits(mut cast_bits: Map<u32, u8>, span: u32, bits: u8) {
+    match cast_bits.get_cloned(span) {
+        .None => cast_bits.insert(span, bits)
+        .Some(prev) => if prev != bits && prev != 0u8 { cast_bits.insert(span, 0u8) }
+    }
+}
+
+priv fn push_cfg_cast_unsigned_bits(g: blood.cfg.Cfg, dst: blood.cfg.TempId, src: blood.cfg.Arg) -> u8 {
+    let .Some(src_ty) = g.arg_ty(src) else { return 0u8 }
+    let .Some(s_idx) = peel_sig_ty_idx(g.types, src_ty) else { return 0u8 }
+    if !(g.types.nodes[s_idx] is blood.TyNode.Int) { return 0u8 }
+    let .Some(dst_ty) = perf_temp_ty(g, dst) else { return 0u8 }
+    let .Some(d_idx) = peel_sig_ty_idx(g.types, dst_ty) else { return 0u8 }
+    match g.types.nodes[d_idx] {
+        blood.TyNode.Int { signed: false, bits } if bits == 8u8 || bits == 16u8 || bits == 32u8 || bits == 64u8 => bits,
+        _ => 0u8,
+    }
+}
+
+priv fn push_collect_cfg_in(env: blood.Sigs, g: blood.cfg.Cfg, fuel: u32, mut cfg_stamp: u64, mut call_seen: Map<u32, u64>, mut text_recv: Set<u32>, mut bin_shapes: Map<u64, u8>, mut call_recv_read: Map<u32, bool>, mut call_names: Map<u32, str>, mut cast_bits: Map<u32, u8>) {
     let stamp = cfg_stamp
     cfg_stamp = cfg_stamp + 1u64
     let n_ops = g.ops.rows.len()
@@ -615,7 +651,7 @@ priv fn push_collect_cfg_in(g: blood.cfg.Cfg, fuel: u32, mut cfg_stamp: u64, mut
     for oi in 0..lim {
         let .Some(span) = g.spans.rows[oi] else { continue }
         match g.ops.rows[oi] {
-            blood.cfg.Op.Call { args, conventions, .. } => {
+            blood.cfg.Op.Call { callee, args, conventions, .. } => {
                 // Only the first call op per span inside a given CFG decides that CFG's receiver type,
                 // while later CFGs (closures / checked ops) are still consulted unless already matched.
                 if !text_recv.contains(span) && !(call_seen.get_cloned(span) is .Some(s) && s == stamp) {
@@ -627,8 +663,12 @@ priv fn push_collect_cfg_in(g: blood.cfg.Cfg, fuel: u32, mut cfg_stamp: u64, mut
                 let conv_read: bool = args.len() > 0u64 && conventions.len() == args.len() && conventions[0] is blood.Binder.View
                 let arg_read: bool = args.len() > 0u64 && push_cfg_arg_is_read(g, args[0])
                 push_mark_recv_read(mut call_recv_read, span, conv_read && arg_read)
+                if callee is blood.Callee.Slot { slot } {
+                    let cname = push_cfg_slot_name(env, slot)
+                    if cname.len != 0u64 { push_record_call_name(mut call_names, span, move cname) }
+                }
             }
-            blood.cfg.Op.Intrinsic { row, args, .. } => {
+            blood.cfg.Op.Intrinsic { dst, row, args, .. } => {
                 let n = args.len()
                 let is_read: bool = if n > 0u64
                     && blood.intrinsics.accepts_id(row, n)
@@ -638,6 +678,9 @@ priv fn push_collect_cfg_in(g: blood.cfg.Cfg, fuel: u32, mut cfg_stamp: u64, mut
                     !blood.intrinsics.writes_elements_at(info, blood.intrinsics.operand_at(info, n, 0u64))
                 } else { false }
                 push_mark_recv_read(mut call_recv_read, span, is_read)
+                if row is blood.intrinsics.IntrinsicId.Cast && n == 1u64 {
+                    push_record_cast_bits(mut cast_bits, span, push_cfg_cast_unsigned_bits(g, dst, args[0]))
+                }
             }
             blood.cfg.Op.Pure { scalar, args, .. } => {
                 if scalar is blood.cfg.Scalar.Binary { op } && args.len() >= 2u64 {
@@ -674,7 +717,7 @@ priv fn push_collect_cfg_in(g: blood.cfg.Cfg, fuel: u32, mut cfg_stamp: u64, mut
     }
     if fuel == 0u32 { return }
     for ci in 0..g.closures.rows.len() {
-        push_collect_cfg_in(g.closures.rows[ci].body, fuel - 1u32, mut cfg_stamp, mut call_seen, mut text_recv, mut bin_shapes, mut call_recv_read)
+        push_collect_cfg_in(env, g.closures.rows[ci].body, fuel - 1u32, mut cfg_stamp, mut call_seen, mut text_recv, mut bin_shapes, mut call_recv_read, mut call_names, mut cast_bits)
     }
 }
 
@@ -687,12 +730,16 @@ priv fn push_ensure_cfg(subject: LintSubject, mut idx: PushIndex) {
     let text_recv = Set.new<u32>()
     let bin_shapes = Map.new<u64, u8>()
     let call_recv_read = Map.new<u32, bool>()
+    let call_names = Map.new<u32, str>()
+    let cast_bits = Map.new<u32, u8>()
     each_checked_cfg(checked, { g =>
-        push_collect_cfg_in(g, 4u32, mut cfg_stamp, mut call_seen, mut text_recv, mut bin_shapes, mut call_recv_read)
+        push_collect_cfg_in(subject.env, g, 4u32, mut cfg_stamp, mut call_seen, mut text_recv, mut bin_shapes, mut call_recv_read, mut call_names, mut cast_bits)
     })
     idx.text_recv = text_recv
     idx.bin_shapes = bin_shapes
     idx.call_recv_read = call_recv_read
+    idx.call_names = call_names
+    idx.cast_bits = cast_bits
 }
 
 priv fn push_subject_bin_shape(subject: LintSubject, mut idx: PushIndex, id: u32, want_cmp: bool, want_op: std.meta.BinOp) -> Option<(bool, bool)> {
@@ -1126,11 +1173,75 @@ pub fn is_std_ascii_pred_name(name: str) -> bool {
         || name == "std.text.is_ascii_hexdigit"
 }
 
+/// Whether `name` is one of `std.text`'s two `u8 -> u8` ASCII case-folding functions in
+/// `std/text/case.blood`.
+pub fn is_std_ascii_fold_name(name: str) -> bool {
+    name == "std.text.ascii_lower" || name == "std.text.ascii_upper"
+}
+
 priv fn push_env_row_trusted_ascii_pred(subject: LintSubject, row: u64) -> bool {
     for r in subject.env_trusted_ascii_preds {
         if r == row { return true }
     }
     false
+}
+
+/// Whether a non-member call at `eid` resolves through `subject.env` to a trusted public
+/// `std.text.ascii_lower` / `std.text.ascii_upper` function with a non-generic `(u8) -> u8`
+/// view-parameter signature. Fails closed on open dot calls, missing `env` rows, untrusted rows,
+/// and non-matching signatures.
+priv fn push_call_is_std_ascii_fold(
+    subject: LintSubject,
+    mut idx: PushIndex,
+    eid: u32,
+    callee: std.meta.Def,
+) -> bool {
+    if subject.env_trusted_ascii_preds.is_empty() { return false }
+    if push_open_member(subject, mut idx, eid).len() != 0 { return false }
+    if callee.id >= subject.def.refs.len() { return false }
+    let .External { slot } = subject.def.refs[callee.id] else { return false }
+    let .Some(row) = def_slot_env_row_in(subject.def, subject.env, slot) else { return false }
+    if !push_env_row_trusted_ascii_pred(subject, row) { return false }
+    if row >= subject.env.names.len() || !is_std_ascii_fold_name(subject.env.names[row]) {
+        return false
+    }
+    if row >= subject.env.sig_count() { return false }
+    let sig = subject.env.sig_view(row)
+    if !sig.generics.is_empty() { return false }
+    let .Fn { params, ret, .. } = sig.node else { return false }
+    if params.len() != 1 || !(params[0].binder is .View) { return false }
+    let p_idx = blood.Ordinal.index(params[0].ty)
+    let r_idx = blood.Ordinal.index(ret)
+    let nodes = sig.types.nodes
+    if p_idx >= nodes.len() || r_idx >= nodes.len() { return false }
+    nodes[p_idx] is .Int { signed: false, bits: 8 } && nodes[r_idx] is .Int { signed: false, bits: 8 }
+}
+
+/// Whether canonical `name` is one of `std`'s primitive integer `to_u{8,16,32,64}` casts.
+priv fn is_std_int_to_unsigned_name(name: view str) -> bool {
+    let ok_prefix = name.starts_with("std.u8.") || name.starts_with("std.u16.")
+        || name.starts_with("std.u32.") || name.starts_with("std.u64.")
+        || name.starts_with("std.i8.") || name.starts_with("std.i16.")
+        || name.starts_with("std.i32.") || name.starts_with("std.i64.")
+    if !ok_prefix { return false }
+    name.ends_with(".to_u8") || name.ends_with(".to_u16")
+        || name.ends_with(".to_u32") || name.ends_with(".to_u64")
+}
+
+priv fn push_resolved_call_name(subject: LintSubject, mut idx: PushIndex, eid: u32, callee: std.meta.Def) -> str {
+    if callee.id < subject.def.refs.len() {
+        if subject.def.refs[callee.id] is blood.DefRef.External { slot } {
+            if def_slot_env_row_in(subject.def, subject.env, slot) is Option.Some(row)
+                && row < subject.env.names.len()
+                && subject.env.names[row] != ""
+            {
+                return subject.env.names[row].clone()
+            }
+            return lm_slot_name(subject, callee)
+        }
+    }
+    push_ensure_cfg(subject, mut idx)
+    idx.call_names.get_cloned(eid) ?? ""
 }
 
 /// Whether a non-member call at `eid` resolves through `subject.env` to a trusted public
@@ -1346,26 +1457,35 @@ priv fn push_text_leaf(leaf: str) -> bool {
         || leaf == "ascii_lower_str" || leaf == "replace_ascii_byte"
 }
 
-/// The range a unary call (`args.len() == 1`, receiver-only for dot calls) returns: `to_u8`
-/// (truncated to `[0, 255]` when wider), wider unsigned casts (`to_u16`/`to_u32`/`to_u64`,
-/// preserved only while within `u8`), and ASCII case folding (ASCII in, ASCII out).
-priv fn push_call_bound(subject: LintSubject, callee: std.meta.Def, has_member: bool, member: str, a0: Option<ByteBound>) -> Option<ByteBound> {
-    let leaf: str = if has_member && member.len != 0 { member } else { lm_leaf(lm_slot_name(subject, callee)) }
-    match a0 {
-        .Some(b) => {
-            if leaf == "to_u8" {
-                if b.lo > b.hi { Option<ByteBound>.None }
-                else if b.hi <= 255u32 { push_bound(b.lo, b.hi) }
-                else { push_bound(0u32, 255u32) }
-            } else if leaf == "to_u16" || leaf == "to_u32" || leaf == "to_u64" {
-                push_bound(b.lo, b.hi)
-            } else if leaf == "ascii_lower" || leaf == "ascii_upper" {
-                if push_bound_is_ascii(b) { push_bound(0u32, 127u32) } else { Option<ByteBound>.None }
-            } else {
-                Option<ByteBound>.None
-            }
+/// The range a unary call (`args.len() == 1`, receiver-only for dot calls) returns: primitive
+/// integer `Cast` intrinsics / canonical `std.<int>.to_u8` (truncated to `[0, 255]` when wider),
+/// wider unsigned primitive integer casts (`to_u16`/`to_u32`/`to_u64`, preserved only while within
+/// `u8`), and trusted `std.text.ascii_lower`/`std.text.ascii_upper` (ASCII in, ASCII out). Never
+/// trusts unqualified leaf names so user-defined helpers or struct methods cannot bypass
+/// `unsafe_text_push_byte`.
+priv fn push_call_bound(subject: LintSubject, mut idx: PushIndex, eid: u32, callee: std.meta.Def, is_member: bool, a0: Option<ByteBound>) -> Option<ByteBound> {
+    let .Some(b) = a0 else { return Option<ByteBound>.None }
+    if !is_member && push_call_is_std_ascii_fold(subject, mut idx, eid, callee) {
+        return if push_bound_is_ascii(b) { push_bound(0u32, 127u32) } else { Option<ByteBound>.None }
+    }
+    push_ensure_cfg(subject, mut idx)
+    if idx.cast_bits.get_cloned(eid) is Option.Some(bits) && bits != 0u8 {
+        return if bits == 8u8 {
+            if b.lo > b.hi { Option<ByteBound>.None }
+            else if b.hi <= 255u32 { push_bound(b.lo, b.hi) }
+            else { push_bound(0u32, 255u32) }
+        } else {
+            push_bound(b.lo, b.hi)
         }
-        .None => Option<ByteBound>.None,
+    }
+    let full = push_resolved_call_name(subject, mut idx, eid, callee)
+    if !is_std_int_to_unsigned_name(full) { return Option<ByteBound>.None }
+    if full.ends_with(".to_u8") {
+        if b.lo > b.hi { Option<ByteBound>.None }
+        else if b.hi <= 255u32 { push_bound(b.lo, b.hi) }
+        else { push_bound(0u32, 255u32) }
+    } else {
+        push_bound(b.lo, b.hi)
     }
 }
 
@@ -1640,7 +1760,7 @@ priv fn push_scan_expr(subject: LintSubject, mut out: LintReport, mut facts: Vec
             }
             // A `mut` borrow may replace what the local holds, so no range survives the call.
             push_invalidate_inout(subject, mut idx, mut facts, e.id, has_member, member, args)
-            if n == 1u64 { push_call_bound(subject, callee, is_member, member_word, a0) } else { Option<ByteBound>.None }
+            if n == 1u64 && e.id <= std.u32.MAX.to_u64() { push_call_bound(subject, mut idx, e.id.to_u32(), callee, is_member, a0) } else { Option<ByteBound>.None }
         }
         std.meta.ExprNode.CallClosure { args, .. } => {
             for a in args { let _ = push_scan_expr(subject, mut out, mut facts, mut idx, a.value, wrapping, next) }

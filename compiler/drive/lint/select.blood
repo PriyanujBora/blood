@@ -793,18 +793,19 @@ priv fn lint_k2_batch_wave1(
     })
 }
 
-/// Collects `DefId`s of public `std.text.is_ascii_*` byte predicates declared in a trusted
-/// `PackageTrust.Std` `std` package so `unsafe_text_push_byte` never trusts a private or
-/// user-package binding sharing the same name.
+/// Collects `DefId`s of public `std.text.is_ascii_*` byte predicates and
+/// `std.text.ascii_lower` / `std.text.ascii_upper` folds declared in a trusted `PackageTrust.Std`
+/// `std` package so `unsafe_text_push_byte` never trusts a private or user-package binding sharing
+/// the same name.
 priv fn lint_trusted_std_ascii_preds(
     mut cs: blood.query.QuerySession,
     entries: [blood_core.DefEntry],
 ) -> Set<blood_core.DefId> needs { std.sys.Fs } fails { blood.query.QueryFault } {
     let trusted = Set.new<blood_core.DefId>()
     for e in entries {
-        if e.name.pkg != "std" || !e.name.label.contains("is_ascii_") { continue }
+        if e.name.pkg != "std" || !e.name.label.contains("ascii_") { continue }
         let full = blood.declared_join(e.name.ns, e.name.label)
-        if !blood.lint.is_std_ascii_pred_name(full) { continue }
+        if !blood.lint.is_std_ascii_pred_name(full) && !blood.lint.is_std_ascii_fold_name(full) { continue }
         if cs.member_at(e.id)? is .Some(mi)
             && mi.trust is .Std
             && mi.visibility is .Public
