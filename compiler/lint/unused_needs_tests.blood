@@ -197,3 +197,33 @@ test "lint UnusedNeeds: empty env name and presentation slot fall back to this s
     let Option.Some(fails_row) = blood.row_at(fails_sub.env, fails_checked.cfg.header.fails[0]) else { assert false; return }
     assert unused_row_name(fails_sub, fails_row.to_u64(), 0u64, UnusedRowKind.Fails) == "this error"
 }
+
+test "lint UnusedNeeds: skips @todo, holed bodies, and open CFG terminators" {
+    // Item 6 is `fn dead() -> u64 needs { Fs } { 1u64 }`.
+    let base = snippet_draft_subject(UN_SRC, 6u32)?
+    let Option.Some(sig) = base.sig else { assert false; return }
+    let Option.Some(base_checked) = base.checked else { assert false; return }
+
+    let todo = base_checked.clone()
+    let todo_kind = todo.def.kind.clone()
+    if todo_kind is blood.DefKind.Fn { func } {
+        let f = func
+        f.todo = Option.Some("later")
+        todo.def.kind = blood.DefKind.Fn { func: f }
+    }
+    let todo_rep = LintReport.empty()
+    check_unused_needs(base, sig, todo, mut todo_rep)
+    assert LintReport.count_rule(todo_rep, RuleId.UnusedNeeds) == 0u64
+
+    let holed = base_checked.clone()
+    holed.cfg.header.holes = 1u32
+    let holed_rep = LintReport.empty()
+    check_unused_needs(base, sig, holed, mut holed_rep)
+    assert LintReport.count_rule(holed_rep, RuleId.UnusedNeeds) == 0u64
+
+    let open_term = base_checked.clone()
+    let _ = blood.push_id(mut open_term.cfg.blocks, blood.cfg.Block { ops: [], term: blood.cfg.Term.Open, loop_head: Option<u32>.None })
+    let open_rep = LintReport.empty()
+    check_unused_needs(base, sig, open_term, mut open_rep)
+    assert LintReport.count_rule(open_rep, RuleId.UnusedNeeds) == 0u64
+}
