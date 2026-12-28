@@ -1666,7 +1666,7 @@ test "UnsafeTextPushByte: push_call_bound rejects user lookalikes and accepts st
     // Untrusted `std.text.ascii_lower` fails closed without provenance.
     let fold_src = "${hdr}fn probe(mut out: str) { std.text.push_byte(mut out, std.text.ascii_lower(65u8)) }"
     let fold_sub = tp_unsealed_subject(fold_src, target)?
-    assert LintReport.count_rule(lint(fold_sub.clone(), LintConfig.empty()), RuleId.UnsafeTextPushByte) == 1
+    assert LintReport.count_rule(lint(fold_sub, LintConfig.empty()), RuleId.UnsafeTextPushByte) == 1
     // Trusted `std.text.ascii_lower` / `ascii_upper` preserve ASCII bounds on ASCII input.
     assert LintReport.count_rule(lint(trust_fold(fold_sub), LintConfig.empty()), RuleId.UnsafeTextPushByte) == 0
     let upper_src = "${hdr}fn probe(mut out: str) { std.text.push_byte(mut out, std.text.ascii_upper(97u8)) }"
@@ -1690,4 +1690,25 @@ test "UnsafeTextPushByte: push_call_bound rejects user lookalikes and accepts st
     assert push_cfg_cast_unsigned_bits(cg, t_u8, blood.cfg.Arg.Temp { temp: t_u64 }) == 8u8
     assert push_cfg_cast_unsigned_bits(cg, t_u8, blood.cfg.Arg.Temp { temp: t_f64 }) == 0u8
     assert push_cfg_cast_unsigned_bits(cg, t_i32, blood.cfg.Arg.Temp { temp: t_u8 }) == 0u8
+}
+
+test "UnsafeTextPushByte: unannotated for and let use checked CFG types on unsealed drafts" {
+    let cases: Vec<(str, str, u64)> = [
+        ("for u8 ..127", "fn probe(mut out: str, lo: u8) { for c in lo..127u8 { std.text.push_byte(mut out, c) } }", 0u64),
+        ("for u8 ..128", "fn probe(mut out: str, lo: u8) { for c in lo..128u8 { std.text.push_byte(mut out, c) } }", 0u64),
+        ("for u8 ..129", "fn probe(mut out: str, lo: u8) { for c in lo..129u8 { std.text.push_byte(mut out, c) } }", 1u64),
+        ("for i32 ..127", "fn probe(mut out: str, lo: i32) { for c in lo..127i32 { std.text.push_byte(mut out, c.to_u8()) } }", 1u64),
+        ("let u8 raw", "fn probe(mut out: str, raw: u8) { let b = raw; if b < 128u8 { std.text.push_byte(mut out, b) } }", 0u64),
+        ("let i32 raw", "fn probe(mut out: str, raw: i32) { let b = raw; if b < 128 { std.text.push_byte(mut out, b.to_u8()) } }", 1u64),
+    ]
+    for (label, tail, want) in cases {
+        let src = "${TP_PUSH_HDR}${tail}"
+        let unsealed = tp_unsealed_unsafe_count(src, 2u32)?
+        let sealed = tp_unsafe_count_at(src, 2u32)?
+        std.r#test.assert_msg(unsealed == want && sealed == want, "$label: got (unsealed=$unsealed, sealed=$sealed), want $want")
+    }
+    let incl_hdr = "${TP_PUSH_HDR}namespace std.iter;\npub fn inclusive_bound<T>(x: T) -> T { x }\nnamespace demo;\n"
+    let incl_ok = "${incl_hdr}fn probe(mut out: str, lo: u8) { for c in lo..=127u8 { std.text.push_byte(mut out, c) } }"
+    assert tp_unsealed_unsafe_count(incl_ok, 3u32)? == 0u64
+    assert tp_unsafe_count_at(incl_ok, 3u32)? == 0u64
 }

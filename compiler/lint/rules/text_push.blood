@@ -499,33 +499,54 @@ priv fn push_ty_is_unsigned(types: Vec<std.meta.TyNode>, ty: std.meta.Ty) -> boo
     uns
 }
 
-priv fn push_let_int_shape(subject: LintSubject, let_id: u64, ty: std.meta.Ty) -> (bool, bool) {
+priv fn push_let_int_shape(subject: LintSubject, mut idx: PushIndex, let_id: u64, ty: std.meta.Ty) -> (bool, bool) {
     let (u, b) = push_ty_int_shape(subject.def.types, ty)
     if u { return (u, b) }
-    let .Some(checked) = subject.checked else { return (false, false) }
-    if let_id >= checked.def.exprs.len() { return (false, false) }
-    match checked.def.exprs[let_id] {
-        std.meta.ExprNode.Let { ty: cty, .. } => push_ty_int_shape(checked.def.types, cty),
-        _ => (false, false),
+    if subject.checked is Option.Some(checked) && let_id < checked.def.exprs.len() {
+        match checked.def.exprs[let_id] {
+            std.meta.ExprNode.Let { ty: cty, .. } => {
+                let (cu, cb) = push_ty_int_shape(checked.def.types, cty)
+                if cu { return (cu, cb) }
+            }
+            _ => (),
+        }
     }
+    if let_id <= std.u32.MAX.to_u64() {
+        push_ensure_cfg(subject, mut idx)
+        if idx.bind_shapes.get_cloned(let_id.to_u32()) is Option.Some(bits) && bits != 0u8 {
+            return ((bits & 2u8) != 0u8, (bits & 1u8) != 0u8)
+        }
+    }
+    (false, false)
 }
 
-/// Whether a `for` loop's counter is an unsigned integer scalar, checking the written type first
-/// and the sealed definition's filled type when the draft left the binder type open.
-priv fn push_for_counter_is_unsigned(subject: LintSubject, for_id: u64, ty: std.meta.Ty) -> bool {
+/// Whether a `for` loop's counter is an unsigned integer scalar, checking the written type first,
+/// the sealed definition's filled type second, and `checked.cfg` when the draft left the binder
+/// type open (as `lint_checked_parts` does under `blood lint`).
+priv fn push_for_counter_is_unsigned(subject: LintSubject, mut idx: PushIndex, for_id: u64, ty: std.meta.Ty) -> bool {
     if push_ty_is_unsigned(subject.def.types, ty) { return true }
-    let .Some(checked) = subject.checked else { return false }
-    if for_id >= checked.def.exprs.len() { return false }
-    match checked.def.exprs[for_id] {
-        std.meta.ExprNode.For { each } => push_ty_is_unsigned(checked.def.types, each.ty),
-        _ => false,
+    if subject.checked is Option.Some(checked) && for_id < checked.def.exprs.len() {
+        match checked.def.exprs[for_id] {
+            std.meta.ExprNode.For { each } => {
+                if push_ty_is_unsigned(checked.def.types, each.ty) { return true }
+            }
+            _ => (),
+        }
     }
+    if for_id <= std.u32.MAX.to_u64() {
+        let (cu, _) = push_subject_cmp_shape(subject, mut idx, for_id.to_u32())
+        if cu { return true }
+        if idx.bind_shapes.get_cloned(for_id.to_u32()) is Option.Some(bits) && (bits & 2u8) != 0u8 {
+            return true
+        }
+    }
+    false
 }
 
 /// Whether a range `for` loop's start is guaranteed non-negative: either a constant non-negative
 /// integer or an unsigned integer counter.
-priv fn push_range_start_nonneg(subject: LintSubject, for_id: u64, ty: std.meta.Ty, start: std.meta.Expr) -> bool {
-    perf_const_uint(subject, start, 0u64) is Option.Some || push_for_counter_is_unsigned(subject, for_id, ty)
+priv fn push_range_start_nonneg(subject: LintSubject, mut idx: PushIndex, for_id: u64, ty: std.meta.Ty, start: std.meta.Expr) -> bool {
+    perf_const_uint(subject, start, 0u64) is Option.Some || push_for_counter_is_unsigned(subject, mut idx, for_id, ty)
 }
 
 /// Whether a checked graph's type table peels `ty` to `str`.
@@ -545,6 +566,7 @@ priv struct PushIndex {
     call_recv_read: Map<u32, bool> = Map.new<u32, bool>()
     call_names: Map<u32, str> = Map.new<u32, str>()
     cast_bits: Map<u32, u8> = Map.new<u32, u8>()
+    bind_shapes: Map<u32, u8> = Map.new<u32, u8>()
     bin_shapes: Map<u64, u8> = Map.new<u64, u8>()
     mut_slots: Map<u64, u64> = Map.new<u64, u64>()
     mut_entries: Vec<PushMutEntry> = []
@@ -642,7 +664,15 @@ priv fn push_cfg_cast_unsigned_bits(g: blood.cfg.Cfg, dst: blood.cfg.TempId, src
     }
 }
 
-priv fn push_collect_cfg_in(env: blood.Sigs, g: blood.cfg.Cfg, fuel: u32, mut cfg_stamp: u64, mut call_seen: Map<u32, u64>, mut text_recv: Set<u32>, mut bin_shapes: Map<u64, u8>, mut call_recv_read: Map<u32, bool>, mut call_names: Map<u32, str>, mut cast_bits: Map<u32, u8>) {
+priv fn push_record_bind_shape(mut bind_shapes: Map<u32, u8>, span: u32, u: bool, b: bool) {
+    let bits: u8 = (if u { 2u8 } else { 0u8 }) | (if b { 1u8 } else { 0u8 })
+    match bind_shapes.get_cloned(span) {
+        .None => bind_shapes.insert(span, bits)
+        .Some(prev) => if prev != bits && prev != 0u8 { bind_shapes.insert(span, 0u8) }
+    }
+}
+
+priv fn push_collect_cfg_in(env: blood.Sigs, g: blood.cfg.Cfg, fuel: u32, mut cfg_stamp: u64, mut call_seen: Map<u32, u64>, mut text_recv: Set<u32>, mut bin_shapes: Map<u64, u8>, mut call_recv_read: Map<u32, bool>, mut call_names: Map<u32, str>, mut cast_bits: Map<u32, u8>, mut bind_shapes: Map<u32, u8>) {
     let stamp = cfg_stamp
     cfg_stamp = cfg_stamp + 1u64
     let n_ops = g.ops.rows.len()
@@ -697,10 +727,21 @@ priv fn push_collect_cfg_in(env: blood.Sigs, g: blood.cfg.Cfg, fuel: u32, mut cf
                 }
                 if args.len() > 0u64 { push_mark_recv_read(mut call_recv_read, span, push_cfg_arg_is_read(g, args[0])) }
             }
-            blood.cfg.Op.Read { site, .. } | blood.cfg.Op.Bind { site, .. } => {
+            blood.cfg.Op.Read { site, .. } => {
                 let si = blood.Ordinal.index(site)
                 if si >= g.uses.rows.len() || (g.uses.rows[si].how is blood.cfg.Use.Mut | blood.cfg.Use.Move) {
                     push_mark_recv_read(mut call_recv_read, span, false)
+                }
+            }
+            blood.cfg.Op.Bind { local, site, .. } => {
+                let si = blood.Ordinal.index(site)
+                if si >= g.uses.rows.len() || (g.uses.rows[si].how is blood.cfg.Use.Mut | blood.cfg.Use.Move) {
+                    push_mark_recv_read(mut call_recv_read, span, false)
+                }
+                let li = blood.Ordinal.index(local)
+                if li < g.locals.rows.len() {
+                    let (u, b) = push_cfg_ty_int_shape(g.types, g.locals.rows[li].ty)
+                    push_record_bind_shape(mut bind_shapes, span, u, b)
                 }
             }
             blood.cfg.Op.Closure { captures, .. } => {
@@ -711,13 +752,21 @@ priv fn push_collect_cfg_in(env: blood.Sigs, g: blood.cfg.Cfg, fuel: u32, mut cf
                     }
                 }
             }
-            blood.cfg.Op.Fill { .. } | blood.cfg.Op.SpliceMut { .. } => push_mark_recv_read(mut call_recv_read, span, false),
+            blood.cfg.Op.Fill { dst, .. } => {
+                push_mark_recv_read(mut call_recv_read, span, false)
+                let di = blood.Ordinal.index(dst)
+                if di < g.places.rows.len() {
+                    let (u, b) = push_cfg_ty_int_shape(g.types, g.places.rows[di].ty)
+                    push_record_bind_shape(mut bind_shapes, span, u, b)
+                }
+            }
+            blood.cfg.Op.SpliceMut { .. } => push_mark_recv_read(mut call_recv_read, span, false),
             _ => (),
         }
     }
     if fuel == 0u32 { return }
     for ci in 0..g.closures.rows.len() {
-        push_collect_cfg_in(env, g.closures.rows[ci].body, fuel - 1u32, mut cfg_stamp, mut call_seen, mut text_recv, mut bin_shapes, mut call_recv_read, mut call_names, mut cast_bits)
+        push_collect_cfg_in(env, g.closures.rows[ci].body, fuel - 1u32, mut cfg_stamp, mut call_seen, mut text_recv, mut bin_shapes, mut call_recv_read, mut call_names, mut cast_bits, mut bind_shapes)
     }
 }
 
@@ -732,14 +781,16 @@ priv fn push_ensure_cfg(subject: LintSubject, mut idx: PushIndex) {
     let call_recv_read = Map.new<u32, bool>()
     let call_names = Map.new<u32, str>()
     let cast_bits = Map.new<u32, u8>()
+    let bind_shapes = Map.new<u32, u8>()
     each_checked_cfg(checked, { g =>
-        push_collect_cfg_in(subject.env, g, 4u32, mut cfg_stamp, mut call_seen, mut text_recv, mut bin_shapes, mut call_recv_read, mut call_names, mut cast_bits)
+        push_collect_cfg_in(subject.env, g, 4u32, mut cfg_stamp, mut call_seen, mut text_recv, mut bin_shapes, mut call_recv_read, mut call_names, mut cast_bits, mut bind_shapes)
     })
     idx.text_recv = text_recv
     idx.bin_shapes = bin_shapes
     idx.call_recv_read = call_recv_read
     idx.call_names = call_names
     idx.cast_bits = cast_bits
+    idx.bind_shapes = bind_shapes
 }
 
 priv fn push_subject_bin_shape(subject: LintSubject, mut idx: PushIndex, id: u32, want_cmp: bool, want_op: std.meta.BinOp) -> Option<(bool, bool)> {
@@ -1655,7 +1706,7 @@ priv fn push_scan_expr(subject: LintSubject, mut out: LintReport, mut facts: Vec
         }
         std.meta.ExprNode.Let { ty, value, name, body } => {
             let r = push_scan_expr(subject, mut out, mut facts, mut idx, value, wrapping, next)
-            let (unsigned, byte_sized) = push_let_int_shape(subject, e.id, ty)
+            let (unsigned, byte_sized) = push_let_int_shape(subject, mut idx, e.id, ty)
             let (lo_known, hi_known, lo, hi): (bool, bool, u32, u32) = match r {
                 .Some(b) => (true, true, b.lo, b.hi)
                 .None => (false, false, 0u32, 255u32)
@@ -1781,7 +1832,7 @@ priv fn push_scan_expr(subject: LintSubject, mut out: LintReport, mut facts: Vec
                     let r = push_scan_expr(subject, mut out, mut facts, mut idx, limit, wrapping, next)
                     match r {
                         .Some(b) => {
-                            if push_range_start_nonneg(subject, e.id, each.ty, start) {
+                            if push_range_start_nonneg(subject, mut idx, e.id, each.ty, start) {
                                 if inclusive { hi = b.hi; known = true }
                                 else if b.hi >= 1u32 { hi = b.hi - 1u32; known = true }
                             }
