@@ -519,12 +519,20 @@ test "unsafe_text_push_byte: multi-arg to_u8 and sibling calls are not treated a
     assert perf_draft_count(custom_src, 2u32, RuleId.UnsafeTextPushByte)? == 1
     let dot_src = "namespace std;\npub fn std.u8.to_u8(x: u8, extra: u8) -> u8 { extra }\n${PUSH_TEXT_SRC}fn probe(mut out: str) {\n    std.text.push_byte(mut out, 65u8.to_u8(200u8))\n}\n"
     assert push_parsed_count(dot_src, 2u32)? == 1
+    let cast_names: [str] = ["to_u8", "to_u16", "to_u32", "to_u64"]
+    for nm in cast_names {
+        let std_name = "std.u8.${nm}"
+        assert LintReport.count_rule(lint(push_arity_call_subject(true, nm, std_name, false), LintConfig.empty()), RuleId.UnsafeTextPushByte) == 0
+        assert LintReport.count_rule(lint(push_arity_call_subject(true, nm, std_name, true), LintConfig.empty()), RuleId.UnsafeTextPushByte) == 1
+        assert LintReport.count_rule(lint(push_arity_call_subject(false, "", std_name, false), LintConfig.empty()), RuleId.UnsafeTextPushByte) == 0
+        assert LintReport.count_rule(lint(push_arity_call_subject(false, "", std_name, true), LintConfig.empty()), RuleId.UnsafeTextPushByte) == 1
+    }
     let names: [str] = ["to_u8", "to_u16", "to_u32", "to_u64", "ascii_lower", "ascii_upper"]
     for nm in names {
         let ufcs = "demo.${nm}"
-        assert LintReport.count_rule(lint(push_arity_call_subject(true, nm, ufcs, false), LintConfig.empty()), RuleId.UnsafeTextPushByte) == 0
+        assert LintReport.count_rule(lint(push_arity_call_subject(true, nm, ufcs, false), LintConfig.empty()), RuleId.UnsafeTextPushByte) == 1
         assert LintReport.count_rule(lint(push_arity_call_subject(true, nm, ufcs, true), LintConfig.empty()), RuleId.UnsafeTextPushByte) == 1
-        assert LintReport.count_rule(lint(push_arity_call_subject(false, "", ufcs, false), LintConfig.empty()), RuleId.UnsafeTextPushByte) == 0
+        assert LintReport.count_rule(lint(push_arity_call_subject(false, "", ufcs, false), LintConfig.empty()), RuleId.UnsafeTextPushByte) == 1
         assert LintReport.count_rule(lint(push_arity_call_subject(false, "", ufcs, true), LintConfig.empty()), RuleId.UnsafeTextPushByte) == 1
     }
 }
