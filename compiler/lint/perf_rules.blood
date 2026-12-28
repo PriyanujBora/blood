@@ -217,15 +217,68 @@ priv struct PerfIndex {
     priv copy_owner_ready: bool = false
     priv copy_owner_spans: Set<u32>
     priv open_dot: Map<u32, str>
+    priv call_recv_read: Map<u32, bool> = Map.new<u32, bool>()
 }
 
 priv fn perf_index(subject: LintSubject) -> PerfIndex {
     let resolved_names = Map.new<u32, str>()
     let copy_owner_spans = Set.new<u32>()
     let open_dot = perf_build_open_dot(subject.open)
-    let Option.Some(c) = subject.checked else { return PerfIndex { resolved_names, copy_owner_spans, open_dot } }
-    each_checked_cfg(c, { g => perf_index_cfg(subject, c.def, open_dot, g, mut resolved_names, 0u64) })
-    PerfIndex { resolved_names, copy_owner_spans, open_dot }
+    let call_recv_read = Map.new<u32, bool>()
+    let Option.Some(c) = subject.checked else { return PerfIndex { resolved_names, copy_owner_spans, open_dot, call_recv_read } }
+    each_checked_cfg(c, { g =>
+        perf_index_cfg(subject, c.def, open_dot, g, mut resolved_names, 0u64)
+        perf_collect_recv_read(g, mut call_recv_read, 0u64)
+    })
+    PerfIndex { resolved_names, copy_owner_spans, open_dot, call_recv_read }
+}
+
+priv fn perf_collect_recv_read(g: blood.cfg.Cfg, mut call_recv_read: Map<u32, bool>, depth: u64) {
+    if depth >= MAX_LINT_DEPTH { return }
+    let op_n = if g.ops.rows.len() < g.spans.rows.len() { g.ops.rows.len() } else { g.spans.rows.len() }
+    for oi in 0..op_n {
+        let .Some(span) = g.spans.rows[oi] else { continue }
+        match g.ops.rows[oi] {
+            blood.cfg.Op.Call { args, conventions, .. } => {
+                let conv_read: bool = args.len() > 0u64 && conventions.len() == args.len() && conventions[0] is blood.Binder.View
+                let arg_read: bool = args.len() > 0u64 && push_cfg_arg_is_read(g, args[0])
+                push_mark_recv_read(mut call_recv_read, span, conv_read && arg_read)
+            }
+            blood.cfg.Op.Intrinsic { row, args, .. } => {
+                let n = args.len()
+                let is_read: bool = if n > 0u64
+                    && blood.intrinsics.accepts_id(row, n)
+                    && push_cfg_arg_is_read(g, args[0])
+                    && blood.intrinsics.binder_at(row, n, 0u64) is blood.Binder.View {
+                    let info = blood.intrinsics.row_at(row)
+                    !blood.intrinsics.writes_elements_at(info, blood.intrinsics.operand_at(info, n, 0u64))
+                } else { false }
+                push_mark_recv_read(mut call_recv_read, span, is_read)
+            }
+            blood.cfg.Op.Pure { args, .. } => {
+                if args.len() > 0u64 { push_mark_recv_read(mut call_recv_read, span, push_cfg_arg_is_read(g, args[0])) }
+            }
+            blood.cfg.Op.Read { site, .. } | blood.cfg.Op.Bind { site, .. } => {
+                let si = blood.Ordinal.index(site)
+                if si >= g.uses.rows.len() || (g.uses.rows[si].how is blood.cfg.Use.Mut | blood.cfg.Use.Move) {
+                    push_mark_recv_read(mut call_recv_read, span, false)
+                }
+            }
+            blood.cfg.Op.Closure { captures, .. } => {
+                for ci in 0..captures.len() {
+                    let si = blood.Ordinal.index(captures[ci])
+                    if si >= g.uses.rows.len() || (g.uses.rows[si].how is blood.cfg.Use.Mut | blood.cfg.Use.Move) {
+                        push_mark_recv_read(mut call_recv_read, span, false)
+                    }
+                }
+            }
+            blood.cfg.Op.Fill { .. } | blood.cfg.Op.SpliceMut { .. } => push_mark_recv_read(mut call_recv_read, span, false),
+            _ => (),
+        }
+    }
+    for ci in 0..g.closures.rows.len() {
+        perf_collect_recv_read(g.closures.rows[ci].body, mut call_recv_read, depth + 1u64)
+    }
 }
 
 priv fn perf_record_resolved_slot(subject: LintSubject, sp: u32, slot: u16, mut resolved_names: Map<u32, str>) -> bool {

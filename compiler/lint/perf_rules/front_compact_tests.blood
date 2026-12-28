@@ -216,3 +216,21 @@ test "lint EagerFrontCompact: tracks closure arg writes, mutable for-sources, an
     { let e = efc_check("errdefer_post_normal", errdefer_post_normal, 0u64); if e != "" { errs.push(e); errs.push("; ") } }
     assert errs == ""
 }
+
+priv fn efc_unsealed_count(src: str, target: u32) -> u64 fails { blood.Rejected, blood.Unsupported } {
+    let sub = snippet_draft_subject(src, target)?
+    let Option.Some(checked) = sub.checked else { fail blood.Rejected { diags: [] } }
+    let unsealed = blood.Checked { def: sub.def.clone(), ..checked }
+    LintReport.count_rule(lint(LintSubject { checked: Option.Some(unsealed), ..sub }, LintConfig.empty()), RuleId.EagerFrontCompact)
+}
+
+test "lint EagerFrontCompact: checks CFG receiver convention on unsealed drafts and rejects spoofed len methods" {
+    let inout_mut = "${EFC_STD_SRC}fn probe(mut b: std.bytes.Bytes, off: u64) { let total = b.len(); b.clear(); if off * 2u64 >= total { let rem = b.len() - off; b.copy_within(0u64, off, rem); b.truncate(rem) } }\n"
+    assert efc_unsealed_count(inout_mut, EFC_PROBE)? == 1u64
+    let half = "${EFC_STD_SRC}fn probe(mut b: std.bytes.Bytes, off: u64) { let rem = b.len() - off; if off >= rem { b.copy_within(0u64, off, rem); b.truncate(rem) } }\n"
+    assert efc_unsealed_count(half, EFC_PROBE)? == 0u64
+    let spoof_hdr = "${EFC_STD_SRC}struct Off { n: u64 }\nfn Off.len(mut o: Off) -> u64 { o.n = 1u64; o.n }\n"
+    let spoof = "${spoof_hdr}fn probe(mut b: std.bytes.Bytes, mut off: Off) { let rem = b.len() - off.n; if off.n < rem { return }; let _ = off.len(); b.copy_within(0u64, off.n, rem); b.truncate(rem) }\n"
+    assert perf_draft_count(spoof, EFC_PROBE + 2u32, RuleId.EagerFrontCompact)? == 1u64
+    assert efc_unsealed_count(spoof, EFC_PROBE + 2u32)? == 1u64
+}

@@ -96,8 +96,11 @@ priv fn efc_source_mutates_place(exprs: Vec<std.meta.ExprNode>, src: std.meta.Fo
 }
 
 /// Whether call argument `ai` at `eid` may mutate or move its place. Draft open dot calls leave
-/// an implicit `mut` receiver as `Convention.Borrow` until lowering, so check the sealed AST's
-/// convention when available (and conservatively treat unknown dot receivers as mutating otherwise).
+/// an implicit `mut` receiver as `Convention.Read` until lowering, and `lint_checked_parts` passes
+/// an unsealed draft `Def` whose unresolved callees are `DefRef.Open`. Trust `checked.def`'s
+/// receiver convention only when its callee is not `DefRef.Open`; otherwise consult the checked
+/// CFG's receiver convention (failing closed to `true`). When `checked` is absent, only canonical
+/// `std.Vec`/`std.bytes.Bytes` read-only queries are treated as non-mutating.
 priv fn efc_arg_may_mutate(
     subject: LintSubject,
     idx: PerfIndex,
@@ -109,14 +112,29 @@ priv fn efc_arg_may_mutate(
 ) -> bool {
     if efc_conv_is_mut(conv) { return true }
     if ai == 0u64 && eid <= std.u32.MAX.to_u64() {
-        if perf_dot_member_map(idx.open_dot, eid.to_u32(), has_member, member) is Option.Some(w) {
-            if w == "len" || w == "len_linear" || w == "cap" || w == "is_empty"
-                || w == "view_of" || w == "view_range" || w == "clone" {
-                return false
+        let eid_u = eid.to_u32()
+        if perf_dot_member_map(idx.open_dot, eid_u, has_member, member) is Option.Some {
+            if subject.checked is Option.Some(c) {
+                if eid < c.def.exprs.len()
+                    && c.def.exprs[eid] is std.meta.ExprNode.Call { callee, args: sargs, .. }
+                    && callee.id < c.def.refs.len()
+                    && !(c.def.refs[callee.id] is blood.DefRef.Open)
+                    && sargs.len() > 0u64
+                {
+                    return efc_conv_is_mut(sargs[0].convention)
+                }
+                return !(idx.call_recv_read.get_cloned(eid_u) is Option.Some(true))
             }
-            if subject.checked is Option.Some(c) && eid < c.def.exprs.len() {
-                if c.def.exprs[eid] is std.meta.ExprNode.Call { args: sargs, .. } && sargs.len() > 0u64 {
-                    return sargs[0].convention is std.meta.Convention.Inout | std.meta.Convention.Move
+            if eid < subject.def.exprs.len()
+                && subject.def.exprs[eid] is std.meta.ExprNode.Call { callee, .. }
+            {
+                let full = perf_call_name(subject, idx, eid_u, callee, has_member, member)
+                if perf_std_buf_method(full) is Option.Some((_, w)) {
+                    if w == "len" || w == "len_linear" || w == "cap" || w == "is_empty"
+                        || w == "view_of" || w == "view_range" || w == "clone"
+                    {
+                        return false
+                    }
                 }
             }
             return true
