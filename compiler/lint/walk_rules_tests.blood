@@ -801,3 +801,25 @@ test "lint UnusedClosureParam: suggestion keeps callback arity and advises under
     assert hint == "write it `_` or `_name` if intentionally discarded"
     assert !hint.contains("remove the parameter")
 }
+
+test "lint UnusedLocal: stages TailLoop init frames and stops mark_read at Loop and ClosureParam" {
+    let loop_init = "namespace demo; fn f() -> u64 { loop (unused_seed: u64 = 0u64, used_seed: u64 = loop (k: u64 = 1u64) { break k }) { break used_seed } }"
+    let r1 = lint_unsealed_draft(loop_init, 0u32)?
+    assert LintReport.count_rule(r1, RuleId.UnusedLocal) == 1u64
+    assert r1.findings[0].message.contains("unused_seed")
+
+    let closure_init = "namespace demo; fn apply(cb: |u64| -> u64) -> u64 { cb(1u64) } fn f() -> u64 { loop (unused_seed: u64 = 0u64, used_seed: u64 = apply(|k: u64| k)) { break used_seed } }"
+    let r2 = lint_unsealed_draft(closure_init, 1u32)?
+    assert LintReport.count_rule(r2, RuleId.UnusedLocal) == 1u64
+    assert r2.findings[0].message.contains("unused_seed")
+
+    let nested_loop = "namespace demo; fn f() -> u64 { loop (x: u64 = 0u64) { let r = loop (x: u64 = 1u64) { break x }; break r } }"
+    let r3 = lint_unsealed_draft(nested_loop, 0u32)?
+    assert LintReport.count_rule(r3, RuleId.UnusedLocal) == 1u64
+    assert r3.findings[0].message.contains("`x`")
+
+    let nested_closure = "namespace demo; fn apply(cb: |u64| -> u64) -> u64 { cb(1u64) } fn f() -> u64 { let x: u64 = 0u64; apply(|x: u64| x) }"
+    let r4 = lint_unsealed_draft(nested_closure, 1u32)?
+    assert LintReport.count_rule(r4, RuleId.UnusedLocal) == 1u64
+    assert r4.findings[0].message.contains("`x`")
+}

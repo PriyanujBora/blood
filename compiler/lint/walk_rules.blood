@@ -182,7 +182,9 @@ priv fn frame_matches(subject: LintSubject, f: Frame, name: str, nlen: u32, nhea
     nlen <= 8u32 || frame_long_name_eq(subject, f, name)
 }
 
-/// Mark every open frame bound to `name` as read (takes `subject` by view — zero 640-byte `Def` copy).
+/// Mark the innermost open frame bound to `name` as read (takes `subject` by view — zero 640-byte
+/// `Def` copy). Every `FrameKind` introduces a lexical binding that shadows outer frames with the
+/// same canonical name, matching `mark_write` and `is_open_quote_temp`.
 @overflow(wrap)
 priv fn mark_read(subject: LintSubject, mut frames: Vec<Frame>, name: str) {
     let at = frames.len()
@@ -195,7 +197,7 @@ priv fn mark_read(subject: LintSubject, mut frames: Vec<Frame>, name: str) {
         let f = frames[i]
         if frame_matches(subject, f, name, nlen, nhead) {
             frames[i].used = true
-            if f.kind is FrameKind.Let | FrameKind.Pat | FrameKind.List { break () }
+            break ()
         }
         at = i
     }
@@ -744,14 +746,16 @@ priv fn walk_expr_in(subject: LintSubject, ctx: BodyCtx, mut cursor: u64, e: std
             }
             std.meta.ExprNode.TailLoop { inits, body } => {
                 let depth = frames.len()
+                let staged: Vec<Frame> = Vec.with_capacity(inits.len())
                 for ii in 0..inits.len() {
                     let init = inits[ii]
                     walk_expr_in(subject, ctx, mut cursor, init.value, next, mut budget, mut frames, mut synthetic, mut slices, mut out)
                     let li = cursor
                     cursor = li + 1
                     check_shadow_at(subject, ctx, li, init.name, .None, expr_id, mut out)
-                    frames.push(make_frame(init.name, expr_id, ii.to_u32(), li, FrameKind.Loop, false))
+                    staged.push(make_frame(init.name, expr_id, ii.to_u32(), li, FrameKind.Loop, false))
                 }
+                for f in staged { frames.push(f) }
                 walk_expr_in(subject, ctx, mut cursor, body, next, mut budget, mut frames, mut synthetic, mut slices, mut out)
                 close_scope(subject, ctx, mut frames, depth, mut out)
                 break ()
