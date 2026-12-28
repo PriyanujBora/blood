@@ -712,3 +712,32 @@ test "landmine SilentCatch accepts std.test outcome helpers and rejects lookalik
     assert sc_both_count("${tagged_pre}fn f() -> u64 needs { std.test.Asserts } { try { load()? } catch { _ => { let _ = std.test.fail_msg_tag(\"f\"); 0 } } }", target + 1)? == (1, 1)
     assert sc_both_count("${tagged_pre}fn f() -> u64 needs { std.test.Asserts } { try { load()? } catch { _ => { std.test.fail_msg(\"f\"); 0 } } }", target + 1)? == (0, 0)
 }
+
+test "landmine SilentCatch requires word boundaries on report prefixes and recognizes open dot calls" {
+    let pre = "namespace demo;\n@derive(Copy) struct Boom {}\nfn load() -> u64 fails { Boom } { fail Boom {} }\nfn dbg() {}\nfn log() {}\nfn log_drop() {}\nfn warn_drop() {}\nfn report_err() {}\nfn record_err() {}\nfn log2(_x: u64) {}\nfn login() {}\nfn records() {}\nfn warning() {}\nfn reported() {}\n@derive(Copy) struct Logger {}\nfn Logger.log_error(_l: Logger) {}\nfn Logger.warn_drop(_l: Logger) {}\nfn Logger.report_err(_l: Logger) {}\nfn Logger.record_err(_l: Logger) {}\nfn Logger.login(_l: Logger) {}\nfn Logger.log2(_l: Logger, _x: u64) {}\n"
+    let target: u32 = 20
+    let cases: Vec<(str, str, u64)> = [
+        ("exact dbg", "fn f() -> u64 { try { load()? } catch { _ => { dbg(); 0 } } }", 0),
+        ("exact log", "fn f() -> u64 { try { load()? } catch { _ => { log(); 0 } } }", 0),
+        ("prefix log_", "fn f() -> u64 { try { load()? } catch { _ => { log_drop(); 0 } } }", 0),
+        ("prefix warn_", "fn f() -> u64 { try { load()? } catch { _ => { warn_drop(); 0 } } }", 0),
+        ("prefix report_", "fn f() -> u64 { try { load()? } catch { _ => { report_err(); 0 } } }", 0),
+        ("prefix record_", "fn f() -> u64 { try { load()? } catch { _ => { record_err(); 0 } } }", 0),
+        ("lookalike log2", "fn f() -> u64 { try { load()? } catch { _ => { log2(2u64); 0 } } }", 1),
+        ("lookalike login", "fn f() -> u64 { try { load()? } catch { _ => { login(); 0 } } }", 1),
+        ("lookalike records", "fn f() -> u64 { try { load()? } catch { _ => { records(); 0 } } }", 1),
+        ("lookalike warning", "fn f() -> u64 { try { load()? } catch { _ => { warning(); 0 } } }", 1),
+        ("lookalike reported", "fn f() -> u64 { try { load()? } catch { _ => { reported(); 0 } } }", 1),
+        ("qualified log_error", "fn f(l: Logger) -> u64 { try { load()? } catch { _ => { Logger.log_error(l); 0 } } }", 0),
+        ("dot log_error", "fn f(l: Logger) -> u64 { try { load()? } catch { _ => { l.log_error(); 0 } } }", 0),
+        ("dot warn_drop", "fn f(l: Logger) -> u64 { try { load()? } catch { _ => { l.warn_drop(); 0 } } }", 0),
+        ("dot report_err", "fn f(l: Logger) -> u64 { try { load()? } catch { _ => { l.report_err(); 0 } } }", 0),
+        ("dot record_err", "fn f(l: Logger) -> u64 { try { load()? } catch { _ => { l.record_err(); 0 } } }", 0),
+        ("dot lookalike login", "fn f(l: Logger) -> u64 { try { load()? } catch { _ => { l.login(); 0 } } }", 1),
+        ("dot lookalike log2", "fn f(l: Logger) -> u64 { try { load()? } catch { _ => { l.log2(2u64); 0 } } }", 1),
+    ]
+    for (label, tail, want) in cases {
+        let (sealed, draft) = sc_both_count("${pre}${tail}", target)?
+        std.r#test.assert_msg(sealed == want && draft == want, "$label: got ($sealed, $draft), want ($want, $want)")
+    }
+}

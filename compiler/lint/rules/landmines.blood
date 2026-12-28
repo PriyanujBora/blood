@@ -175,17 +175,35 @@ priv fn slot_leaf_is_err_type(subject: LintSubject, ty: std.meta.Def) -> bool {
     leaf_ends_with(s, "Fault") || leaf_ends_with(s, "Error") || leaf_ends_with(s, "Err")
 }
 
+priv const REPORT_PREFIX_WORDS: [str; 4] = ["log", "warn", "report", "record"]
+
+/// Whether `name`'s last dotted segment is `dbg` or equals one of `REPORT_PREFIX_WORDS` (exact or
+/// followed by `_`), so names like `log2`, `login`, `records`, `warning`, and `reported` do not
+/// match.
 priv fn name_reports(name: str) -> bool {
     let start = leaf_start(name)
-    str_eq_at(name, start, "dbg")
-        || str_starts_with_at(name, start, "log")
-        || str_starts_with_at(name, start, "warn")
-        || str_starts_with_at(name, start, "report")
-        || str_starts_with_at(name, start, "record")
+    if str_eq_at(name, start, "dbg") { return true }
+    for i in 0..REPORT_PREFIX_WORDS.len() {
+        let word = REPORT_PREFIX_WORDS[i]
+        if str_starts_with_at(name, start, word) {
+            let after = start + word.len()
+            if after == name.len() || name.byte(after) == '_' { return true }
+        }
+    }
+    false
 }
 
 priv fn call_parts_reports(subject: LintSubject, callee: std.meta.Def, has_member: bool, member: str) -> bool {
     if has_member { return name_reports(member) }
+    if callee.id >= subject.def.refs.len() { return false }
+    if subject.def.refs[callee.id] is blood.DefRef.External { slot } {
+        if def_slot_env_row_in(subject.def, subject.env, slot) is Option.Some(row)
+            && row < subject.env.names.len()
+            && subject.env.names[row] != ""
+        {
+            return name_reports(subject.env.names[row])
+        }
+    }
     let Option.Some { value: at } = slot_name_idx(subject, callee) else { return false }
     let Option.Some { value: pres } = subject.presentation else { return false }
     name_reports(pres.slots[at])

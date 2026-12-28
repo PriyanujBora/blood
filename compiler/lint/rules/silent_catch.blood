@@ -369,6 +369,14 @@ priv fn sc_call_is_std_report(subject: LintSubject, expr_id: u32, callee: std.me
     }
 }
 
+/// Whether an unsealed draft dot call (`DefRef.Open`) names a reporting method in `subject.open`.
+priv fn sc_open_dot_reports(subject: LintSubject, expr_id: u32, callee: std.meta.Def, has_member: bool, member: str) -> bool {
+    if has_member || member.len != 0u64 || callee.id >= subject.def.refs.len() { return false }
+    if !(subject.def.refs[callee.id] is blood.DefRef.Open) { return false }
+    let Option.Some(word) = perf_open_dot_member(subject, expr_id) else { return false }
+    word.len != 0u64 && name_reports(word)
+}
+
 /// Whether evaluating `e` keeps the failure visible. Iterative and O(arm size) on DAGs/cycles.
 priv fn sc_keeps_failure(subject: LintSubject, e: std.meta.Expr, mut scratch: Vec<u32>) -> bool {
     let en = subject.def.exprs.len()
@@ -387,7 +395,7 @@ priv fn sc_keeps_failure(subject: LintSubject, e: std.meta.Expr, mut scratch: Ve
             | std.meta.ExprNode.Assert { .. } => break true
             std.meta.ExprNode.Closure { .. } => continue
             std.meta.ExprNode.Call { callee, has_member, member, args }
-                if call_parts_reports(subject, callee, has_member, member) || sc_call_is_std_report(subject, cur_u, callee, has_member, member) || call_parts_is_err(subject, cur_u, callee, has_member, member, args.len()) => break true
+                if call_parts_reports(subject, callee, has_member, member) || sc_open_dot_reports(subject, cur_u, callee, has_member, member) || sc_call_is_std_report(subject, cur_u, callee, has_member, member) || call_parts_is_err(subject, cur_u, callee, has_member, member, args.len()) => break true
             std.meta.ExprNode.EnumInit { ty, variant, .. } if variant == "Err" || slot_leaf_is_err_type(subject, ty) => break true
             std.meta.ExprNode.StructInit { ty, .. } if slot_leaf_is_err_type(subject, ty) => break true
             // An `errdefer` action does not run when `body` succeeds and swallows the caught failure.
