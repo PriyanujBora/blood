@@ -297,6 +297,12 @@ test "retry_after_secs wraps parse_retry_after_secs on client response types" {
     let cr_bad: ClientResponse = ClientResponse { status: 429, headers: h_bad }
     assert cr_bad.retry_after_secs() is .None
 
+    // Only HTTP OWS (SP / HTAB) is trimmed; CR/LF/FF control bytes must be rejected.
+    assert parse_retry_after_secs(" \t30\t ") == .Some(30u64)
+    for bad in ["\r\n30\x0c", "\n10", "10\r", "\x0c5"] {
+        assert parse_retry_after_secs(bad) is .None
+    }
+
     let cr_none: ClientResponse = ClientResponse { status: 429 }
     assert cr_none.retry_after_secs() is .None
 
