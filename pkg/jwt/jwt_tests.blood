@@ -1404,3 +1404,66 @@ test "verify_with owns escaped and heap-sized alg across subsequent fields and r
     let r_pay_acc = try jwt.verify_with(bad_pay_tok, ["RS256"], v, 16) { _, _, _ => true }
     assert r_pay_acc is .Err(.InvalidJson { segment: .Payload, .. })
 }
+
+@derive(Eq, Show)
+priv struct MalformedJsonPayload {
+    pub raw: str
+}
+
+impl std.Json for MalformedJsonPayload {
+    fn to_json(v: MalformedJsonPayload, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, v.raw)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> MalformedJsonPayload fails { std.json.Bad } {
+        MalformedJsonPayload { raw: "" }
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> MalformedJsonPayload fails { std.json.Bad } {
+        MalformedJsonPayload { raw: "" }
+    }
+    fn absent() -> MalformedJsonPayload fails { std.json.Bad } {
+        fail std.json.Bad { at: 0u64, field: .None, expected: "MalformedJsonPayload", found: .Missing }
+    }
+}
+
+test "fractional NumericDate exp floors without f64 rounding" {
+    let key_bytes = make_hs256_secret()
+    let sk = jwt.SigningKey.hs256(key_bytes)?
+    let vk = jwt.VerifyingKey.hs256(key_bytes)?
+    let hdr = jwt.Header.new(.HS256)
+    let exp_tok = jwt.sign_raw_payload(hdr, "{\"exp\":1700000000.99999999}", sk)?
+    let v_exp = jwt.Validation.new(.HS256, 1_700_000_000)
+    assert (try jwt.verify_claims(exp_tok, vk, v_exp)) == .Err(.Expired { exp: 1_700_000_000, now: 1_700_000_000 })
+}
+
+test "fractional NumericDate nbf ceils without f64 rounding or underflow and checks safe bound" {
+    let key_bytes = make_hs256_secret()
+    let sk = jwt.SigningKey.hs256(key_bytes)?
+    let vk = jwt.VerifyingKey.hs256(key_bytes)?
+    let hdr = jwt.Header.new(.HS256)
+    let nbf_tok = jwt.sign_raw_payload(hdr, "{\"exp\":2000000000,\"nbf\":1700000000.00000001}", sk)?
+    let v_exp = jwt.Validation.new(.HS256, 1_700_000_000)
+    assert (try jwt.verify_claims(nbf_tok, vk, v_exp)) == .Err(.NotYetValid { nbf: 1_700_000_001, now: 1_700_000_000 })
+
+    let tiny_tok = jwt.sign_raw_payload(hdr, "{\"exp\":100,\"nbf\":1e-400}", sk)?
+    let v_zero = jwt.Validation.new(.HS256, 0)
+    assert (try jwt.verify_claims(tiny_tok, vk, v_zero)) == .Err(.NotYetValid { nbf: 1, now: 0 })
+
+    let over_tok = jwt.sign_raw_payload(hdr, "{\"exp\":9007199254740991.4}", sk)?
+    assert (try jwt.verify_claims(over_tok, vk, v_exp)) == .Err(.InvalidClaimType { claim: .Exp })
+
+    let neg_over_tok = jwt.sign_raw_payload(hdr, "{\"exp\":-9007199254740991.4}", sk)?
+    assert (try jwt.verify_claims(neg_over_tok, vk, v_exp)) == .Err(.InvalidClaimType { claim: .Exp })
+
+    let zero_exp_tok = jwt.sign_raw_payload(hdr, "{\"exp\":0.0e99999999}", sk)?
+    assert (try jwt.verify_claims(zero_exp_tok, vk, v_zero)) == .Err(.Expired { exp: 0, now: 0 })
+}
+
+test "sign_typed rejects non-object, malformed, multi-value, and duplicate-key JSON payloads" {
+    let key_bytes = make_hs256_secret()
+    let sk = jwt.SigningKey.hs256(key_bytes)?
+    let hdr = jwt.Header.new(.HS256)
+
+    assert (try jwt.sign_typed(hdr, MalformedJsonPayload { raw: "{\"a\":1},{\"b\":2}" }, sk)) is .Err(_)
+    assert (try jwt.sign_typed(hdr, MalformedJsonPayload { raw: "{invalid}" }, sk)) is .Err(_)
+    assert (try jwt.sign_typed(hdr, MalformedJsonPayload { raw: "{\"exp\":1,\"exp\":9999999999}" }, sk)) is .Err(_)
+}
