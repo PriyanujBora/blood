@@ -2418,3 +2418,8 @@ test "scanner rejects reserved xml PI targets across cases, positions, and chunk
     }
     let _ = assert_log_same(b"<?xm?><?x?>", CHUNKS_STD, std_opts)?
 }
+
+test "peek_decl_open reports Truncated at exact max_token_bytes EOF" {
+    let cap16 = Options { max_token_bytes: 16 }
+    assert finish_error(b"<!DOCTYPE a [<!-", cap16) == .Some(.Truncated(0))
+}
