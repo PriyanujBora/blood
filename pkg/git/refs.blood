@@ -31,25 +31,41 @@ pub fn is_safe_ref_name(name: str) -> bool {
     if name.byte(0u64) == '.' || name.byte(n - 1u64) == '.' { return false }
     let prev_slash: bool = true
     let prev_dot: bool = false
+    let prev_at: bool = false
+    let comp_start: u64 = 0u64
     for i in 0u64..n {
         let c: u8 = name.byte(i)
         if c < 33u8 || c == 127u8 || c == '\\' || c == '~' || c == '^' || c == ':' || c == '?' || c == '*' || c == '[' {
             return false
         }
+        if prev_at && c == '{' { return false }
         if c == '/' {
             if prev_slash { return false }
+            if has_lock_suffix(name, comp_start, i) { return false }
             prev_slash = true
             prev_dot = false
+            prev_at = false
+            comp_start = i + 1u64
         } else if c == '.' {
             if prev_dot || prev_slash { return false }
             prev_dot = true
             prev_slash = false
+            prev_at = false
         } else {
             prev_slash = false
             prev_dot = false
+            prev_at = c == '@'
         }
     }
+    if has_lock_suffix(name, comp_start, n) { return false }
     true
+}
+
+priv fn has_lock_suffix(name: str, start: u64, end: u64) -> bool {
+    if end - start < 5u64 { return false }
+    let s: u64 = end - 5u64
+    name.byte(s) == '.' && name.byte(s + 1u64) == 'l' && name.byte(s + 2u64) == 'o'
+        && name.byte(s + 3u64) == 'c' && name.byte(s + 4u64) == 'k'
 }
 
 priv const MAIN_WORKTREE_PREFIX: str = "main-worktree/"
@@ -157,21 +173,24 @@ pub fn parse_packed_refs(fmt: git.ObjectFormat, data: [u8]) -> Vec<Ref> fails { 
     let out: Vec<Ref> = []
     let pos: u64 = 0u64
     let n: u64 = data.len
+    let can_peel: bool = false
     while pos < n {
         let nl: u64 = std.bytes.find_byte(data, pos, n, '\n')
         let end: u64 = nl
         if end > pos && data[end - 1u64] == '\r' { end -= 1u64 }
         let next_pos: u64 = if nl < n { nl + 1u64 } else { n }
         if end == pos || data[pos] == '#' {
+            can_peel = false
             pos = next_pos
             continue
         }
         let line: [u8] = data[pos..end]
         if line[0u64] == '^' {
-            if out.len() == 0u64 || line.len != 1u64 + hex_len { fail git.Error.BadRef }
+            if !can_peel || out.len() == 0u64 || line.len != 1u64 + hex_len { fail git.Error.BadRef }
             let peeled: git.Oid = try { git.Oid.from_hex(line[1u64..line.len])? } catch { _ => fail git.Error.BadRef }
             let last_idx: u64 = out.len() - 1u64
             out[last_idx].peeled = .Some(peeled)
+            can_peel = false
             pos = next_pos
             continue
         }
@@ -180,6 +199,7 @@ pub fn parse_packed_refs(fmt: git.ObjectFormat, data: [u8]) -> Vec<Ref> fails { 
         let name: str = try { std.bytes.to_str(line[hex_len + 1u64..line.len])? } catch { _ => fail git.Error.BadRef }
         if !is_safe_ref_name(name) { fail git.Error.BadRef }
         out.push(Ref { name: name, target: RefTarget.Direct { oid: oid }, peeled: .None })
+        can_peel = true
         pos = next_pos
     }
     out

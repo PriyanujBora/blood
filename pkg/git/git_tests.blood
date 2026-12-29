@@ -3366,3 +3366,47 @@ test "check_worktree_entry bounds LFS pointer probe on oversized packed delta" {
         assert fd.new_oid is .Some(_)
     }
 }
+
+test "parse_signature rejects missing sep, missing tz, bad minutes, trailing bytes" {
+    assert (try git.object.parse_signature(b"A <a@b> 123 +0000 GARBAGE")) is .Err(_)
+    assert (try git.object.parse_signature(b"A <a@b> 123+0000")) is .Err(_)
+    assert (try git.object.parse_signature(b"A <a@b> 123")) is .Err(_)
+    assert (try git.object.parse_signature(b"A <a@b> 123 +0099")) is .Err(_)
+}
+
+test "parse_tree rejects backslash, drive prefix, and case-folded .git" {
+    let oid: [u8; 20] = [0x11u8; 20]
+    let names: [str; 3] = ["..\\evil", "C:foo", ".GIT"]
+    for name in names {
+        let nb: [u8] = name
+        let raw = Vec.new<u8>()
+        raw.push_bytes(b"100644 ")
+        raw.push_bytes(nb)
+        raw.push_byte(0u8)
+        raw.push_bytes(oid)
+        assert (try git.object.parse_tree(.Sha1, raw.view_of())) is .Err(_)
+    }
+}
+
+test "parse_tree rejects leading-zero mode, duplicate names, and unsorted entries" {
+    let oid1: [u8; 20] = [0x11u8; 20]
+    let oid2: [u8; 20] = [0x22u8; 20]
+    let lead_zero = Vec.new<u8>()
+    lead_zero.push_bytes(b"040000 dir\x00")
+    lead_zero.push_bytes(oid1)
+    assert (try git.object.parse_tree(.Sha1, lead_zero.view_of())) is .Err(_)
+
+    let dup = Vec.new<u8>()
+    dup.push_bytes(b"100644 a\x00")
+    dup.push_bytes(oid1)
+    dup.push_bytes(b"100644 a\x00")
+    dup.push_bytes(oid2)
+    assert (try git.object.parse_tree(.Sha1, dup.view_of())) is .Err(_)
+
+    let unsorted = Vec.new<u8>()
+    unsorted.push_bytes(b"100644 b\x00")
+    unsorted.push_bytes(oid2)
+    unsorted.push_bytes(b"100644 a\x00")
+    unsorted.push_bytes(oid1)
+    assert (try git.object.parse_tree(.Sha1, unsorted.view_of())) is .Err(_)
+}

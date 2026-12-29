@@ -19,6 +19,29 @@ test "is_safe_ref_name allows trailing dot on non-final components only" {
     }
 }
 
+test "is_safe_ref_name rejects @{ and .lock components" {
+    for invalid in [
+        "refs/heads/a@{b}",
+        "refs/heads/main.lock",
+        "refs/heads/a.lock/b",
+        "refs/heads/.lock",
+    ] {
+        assert !is_safe_ref_name(invalid)
+    }
+}
+
+test "parse_packed_refs rejects duplicate peel and peel after comment or blank line" {
+    let oid1 = "1111111111111111111111111111111111111111"
+    let oid2 = "2222222222222222222222222222222222222222"
+    let oid3 = "3333333333333333333333333333333333333333"
+    let dup = "${oid1} refs/tags/v1\n^${oid2}\n^${oid3}\n"
+    assert (try parse_packed_refs(.Sha1, dup)) is .Err(_)
+    let after_comment = "${oid1} refs/tags/v1\n# note\n^${oid2}\n"
+    assert (try parse_packed_refs(.Sha1, after_comment)) is .Err(_)
+    let after_blank = "${oid1} refs/tags/v1\n\n^${oid2}\n"
+    assert (try parse_packed_refs(.Sha1, after_blank)) is .Err(_)
+}
+
 test "promote_win_verbatim_in handles Windows prefixes, normalization, and POSIX" {
     let win = std.path.PathFlavor.Windows
     let posix = std.path.PathFlavor.Posix

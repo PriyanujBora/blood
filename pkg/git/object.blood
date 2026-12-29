@@ -159,9 +159,14 @@ pub fn parse_tree(fmt: git.ObjectFormat, data: [u8]) -> Tree fails { git.Error }
     let entries: Vec<TreeEntry> = []
     let pos: u64 = 0u64
     let n: u64 = data.len
+    let has_prev: bool = false
+    let prev_start: u64 = 0u64
+    let prev_end: u64 = 0u64
+    let prev_dir: bool = false
     while pos < n {
         let sp: u64 = std.bytes.find_byte(data, pos, n, ' ')
         if sp == pos || sp >= n || sp - pos > 7u64 { fail git.Error.BadObject { at: pos } }
+        if data[pos] == '0' { fail git.Error.BadObject { at: pos } }
         let mode: u32 = 0u32
         for i in pos..sp {
             let c: u8 = data[i]
@@ -173,23 +178,60 @@ pub fn parse_tree(fmt: git.ObjectFormat, data: [u8]) -> Tree fails { git.Error }
         if nul == name_start || nul >= n { fail git.Error.BadObject { at: name_start } }
         let name_raw: [u8] = data[name_start..nul]
         if !tree_entry_name_safe(name_raw) { fail git.Error.BadObject { at: name_start } }
+        let is_dir: bool = mode == 0o040000u32
+        if has_prev && cmp_tree_raw(data[prev_start..prev_end], prev_dir, name_raw, is_dir) >= 0i32 {
+            fail git.Error.BadObject { at: name_start }
+        }
         let oid_start: u64 = nul + 1u64
         if hash_len > n - oid_start { fail git.Error.BadObject { at: oid_start } }
         let oid: git.Oid = git.Oid.from_bytes(concrete, data[oid_start..oid_start + hash_len])?
         let name: str = std.text.from_utf8_lossy(name_raw)
         entries.push(TreeEntry { mode: mode, name: name, oid: oid })
+        has_prev = true
+        prev_start = name_start
+        prev_end = nul
+        prev_dir = is_dir
         pos = oid_start + hash_len
     }
     Tree { entries: entries }
 }
 
-/// Rejects unsafe tree entry names: empty, containing `/`, `.`, `..`, or `.git`.
+priv fn cmp_tree_raw(a: [u8], a_dir: bool, b: [u8], b_dir: bool) -> i32 {
+    let alen: u64 = a.len + if a_dir { 1u64 } else { 0u64 }
+    let blen: u64 = b.len + if b_dir { 1u64 } else { 0u64 }
+    let m: u64 = if alen < blen { alen } else { blen }
+    for i in 0u64..m {
+        let ab: u8 = if i < a.len { a[i] } else { '/' }
+        let bb: u8 = if i < b.len { b[i] } else { '/' }
+        if ab < bb { return -1i32 }
+        if ab > bb { return 1i32 }
+    }
+    if alen < blen { -1i32 } else if alen > blen { 1i32 } else { 0i32 }
+}
+
+priv fn lower_ascii_u8(c: u8) -> u8 {
+    if c >= 'A' && c <= 'Z' { c + 32u8 } else { c }
+}
+
+/// Rejects unsafe tree entry names: empty, containing `/` or `\`, drive prefixes, `.`, `..`,
+/// or `.git` (ASCII case-insensitive, ignoring trailing dots/spaces).
 priv fn tree_entry_name_safe(raw: [u8]) -> bool {
     if raw.len == 0u64 { return false }
     if std.bytes.find_byte(raw, 0u64, raw.len, '/') < raw.len { return false }
+    if std.bytes.find_byte(raw, 0u64, raw.len, '\\') < raw.len { return false }
+    if raw.len >= 2u64 && raw[1u64] == ':' {
+        let d0: u8 = lower_ascii_u8(raw[0u64])
+        if d0 >= 'a' && d0 <= 'z' { return false }
+    }
     if raw.len == 1u64 && raw[0u64] == '.' { return false }
     if raw.len == 2u64 && raw[0u64] == '.' && raw[1u64] == '.' { return false }
-    if raw.len == 4u64 && raw[0u64] == '.' && raw[1u64] == 'g' && raw[2u64] == 'i' && raw[3u64] == 't' { return false }
+    let end: u64 = raw.len
+    while end > 0u64 && (raw[end - 1u64] == '.' || raw[end - 1u64] == ' ') { end -= 1u64 }
+    if end == 4u64 && raw[0u64] == '.' && lower_ascii_u8(raw[1u64]) == 'g'
+        && lower_ascii_u8(raw[2u64]) == 'i' && lower_ascii_u8(raw[3u64]) == 't'
+    {
+        return false
+    }
     true
 }
 
@@ -223,16 +265,14 @@ pub fn parse_signature(raw: [u8]) -> Signature fails { git.Error } {
     }
     if p == ts_start { fail git.Error.BadObject { at: ts_start } }
     let timestamp: i64 = if neg_ts { -ts_val } else { ts_val }
+    let sep_start: u64 = p
     while p < raw.len && raw[p] == ' ' { p += 1u64 }
-    let tz_min: i32 = 0i32
-    if p + 5u64 <= raw.len {
-        let sign: i32 = if raw[p] == '-' { -1i32 } else if raw[p] == '+' { 1i32 } else { fail git.Error.BadObject { at: p } }
-        let hh: i32 = parse_2digits(raw, p + 1u64)?
-        let mm: i32 = parse_2digits(raw, p + 3u64)?
-        tz_min = sign * (hh * 60i32 + mm)
-    } else if p < raw.len {
-        fail git.Error.BadObject { at: p }
-    }
+    if p == sep_start || p + 5u64 != raw.len { fail git.Error.BadObject { at: p } }
+    let sign: i32 = if raw[p] == '-' { -1i32 } else if raw[p] == '+' { 1i32 } else { fail git.Error.BadObject { at: p } }
+    let hh: i32 = parse_2digits(raw, p + 1u64)?
+    let mm: i32 = parse_2digits(raw, p + 3u64)?
+    if mm >= 60i32 { fail git.Error.BadObject { at: p + 3u64 } }
+    let tz_min: i32 = sign * (hh * 60i32 + mm)
     Signature { name: name, email: email, timestamp: timestamp, tz_offset_min: tz_min }
 }
 
@@ -734,6 +774,7 @@ priv fn scan_loose_prefix_dir(
         _ => ?,
     }
     for de in entries {
+        if !(de.kind is std.sys.FileKind.File) { continue }
         if de.name.len() != want_tail_len { continue }
         if !std.text.starts_with(de.name, tail_pre) { continue }
         let full_hex: str = "${dir_name}${de.name}"
