@@ -556,3 +556,20 @@ test "write_json_response allocates zero heap bytes on a pre-reserved buffer" {
         }
     }
 }
+
+test "push_header and push_header_lines reject Transfer-Encoding on HTTP/1.0 ResponseWriter" {
+    let tx10 = std.bytes.Bytes.new()
+    let r10 = http.begin_response_minor(mut tx10, 200, b"", 0)
+    assert !http.push_header(mut tx10, r10, "Transfer-Encoding", "chunked")
+    http.push_header_lines(mut tx10, r10, "Transfer-Encoding: chunked\r\n")
+    let b10 = http.begin_body(mut tx10, move r10)
+    http.end_response(mut tx10, move b10)
+    assert !bytes_text(tx10).contains("Transfer-Encoding")
+
+    let tx11 = std.bytes.Bytes.new()
+    let r11 = http.begin_response_minor(mut tx11, 200, b"", 1)
+    assert http.push_header(mut tx11, r11, "Transfer-Encoding", "chunked")
+    assert bytes_text(tx11).contains("Transfer-Encoding: chunked\r\n")
+    let b11 = http.begin_body(mut tx11, move r11)
+    http.end_response(mut tx11, move b11)
+}
