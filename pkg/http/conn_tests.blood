@@ -1382,6 +1382,22 @@ test "wire_chunked_end enforces RFC 9112 chunk-ext grammar on raw responses" {
     received_with(mut cg, mut hg, Config {}, at(5))
     assert hg.ok == 1 && hg.after == 1
     assert cg.phase() == Phase.Writing { keep: true, until_ms: 30005 } && unsent(cg).ends_with("after")
+
+    // Forbidden framing/hop-by-hop trailers and oversized trailers (> CHUNK_TRAILER_MAX) must close.
+    for bad_tr in [
+        "0\r\nContent-Length: 5\r\n\r\n",
+        "0\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "0\r\nConnection: keep-alive\r\n\r\n",
+    ] {
+        assert !wire_chunked_end(bad_tr, false)
+    }
+    assert wire_chunked_end("0\r\nX-Checksum: abc\r\n\r\n", false)
+    let tr_cap_ok: str = "0\r\nX-Pad: ${std.text.repeat("a", 16384 - 9)}\r\n\r\n"
+    let tr_cap_over: str = "0\r\nX-Pad: ${std.text.repeat("a", 16384 - 8)}\r\n\r\n"
+    assert wire_chunked_end(tr_cap_ok, false) && !wire_chunked_end(tr_cap_over, false)
+    let tx_bad = std.bytes.Bytes.new()
+    tx_bad.push_str("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nContent-Length: 5\r\n\r\n")
+    assert answer_closes(tx_bad, 0, false, 1)
 }
 
 test "wipe rx flag survives set_state and clear_wipe_rx preserves pool flag" {
