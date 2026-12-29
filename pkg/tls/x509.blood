@@ -544,6 +544,7 @@ priv fn x509_read_extensions(r: DerReader, der: [u8], wrap: DerItem, role: X509R
     let small_ids: [std.bytes.Span; 16] = [std.bytes.Span { off: 0, len: 0 }; 16]
     let small_n: u64 = 0
     let ids: Vec<std.bytes.Span> = []
+    let nc_noncrit_at: Option<u64> = .None
     while !each.done() {
         let ext: DerItem = each.expect(der, DER_SEQUENCE)?
         let fields: DerReader = each.enter(ext)?
@@ -575,7 +576,10 @@ priv fn x509_read_extensions(r: DerReader, der: [u8], wrap: DerItem, role: X509R
                 x509_read_san(mut inner, der, mut exts)?
                 exts.san_critical = critical
             }
-            .Some(X509Oid.NameConstraints) => x509_read_name_constraints(mut inner, der, mut exts)?
+            .Some(X509Oid.NameConstraints) => {
+                x509_read_name_constraints(mut inner, der, mut exts)?
+                if !critical { nc_noncrit_at = .Some(ext.whole.off.to_u64()) }
+            }
             .Some(X509Oid.AuthorityInfoAccess) => {
                 if critical { exts.unknown_critical = true }
                 if role is X509Role.Peer { x509_read_aia(mut inner, der)? }
@@ -588,6 +592,10 @@ priv fn x509_read_extensions(r: DerReader, der: [u8], wrap: DerItem, role: X509R
         }
     }
     if ids.len() > 0 { x509_unique(der, mut ids)? }
+    // RFC 5280 §4.2.1.10: conforming CAs MUST mark nameConstraints critical.
+    if role is X509Role.Peer && exts.ca {
+        if nc_noncrit_at is .Some(at) { fail BadDer { at } }
+    }
 }
 
 /// An optional BOOLEAN DEFAULT FALSE, `critical` or `cA`: true when it is there. DER leaves a

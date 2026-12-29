@@ -812,6 +812,20 @@ test "a leaf that asserts keyCertSign without cA is refused (RFC 5280 §4.2.1.3)
     assert x509_verdict([X509_LEAF_IS_CA, X509_INT], [X509_ROOT_RSA], "example.test") == X509Verdict.Rejected { fault: CertError.CaAsLeaf, depth: 0 }
 }
 
+test "peer CA with non-critical nameConstraints is rejected (RFC 5280 §4.2.1.10)" {
+    let raw = hex(X509_NC_PERMIT)
+    // Remove `01 01 ff` (critical=TRUE) from nameConstraints extension at offset 295..298.
+    let patched = Vec.new<u8>()
+    patched.push_bytes(raw.view_range(0, 295))
+    patched.push_bytes(raw.view_range(298, raw.len()))
+    patched.put_u16_be(2, 0x024d)
+    patched.put_u16_be(6, 0x0135)
+    patched[252] = 0x40
+    patched[254] = 0x3e
+    patched[289] = 0x1b
+    assert (try Cert.parse(patched.view_of())) is .Err(_)
+}
+
 test "a pathLenConstraint without cA does not parse (RFC 5280 §4.2.1.9)" {
     // basicConstraints SEQUENCE { INTEGER 0 }: cA left at FALSE, and a path length anyway.
     assert x509_parse_verdict(X509_LEAF_NOTCA_PATHLEN) == X509Verdict.Rejected { fault: CertError.BadEncoding, depth: 0 }
