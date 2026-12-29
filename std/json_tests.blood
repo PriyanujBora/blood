@@ -2265,3 +2265,22 @@ test "value_depth_ceiling clamps at MAX_VALUE_DEPTH and digit_run_end matches ev
     assert digit_run_end(w.view_of(), 25) == 25
     for oob in [5u64, 100, std.u64.MAX] { assert digit_run_end("null", oob) == oob }
 }
+
+test "Pull.read_str uses top-level delimiter on malformed scalar errors" {
+    for raw in ["123,", "true]", "null}", "false,"] {
+        let p = Pull.new(raw)
+        let bad = match try p.read_str() {
+            .Ok(_) => { assert false; return }
+            .Err(b) => b,
+        }
+        assert bad.at == 0u64 && bad.expected == "str" && bad.found is Token.Other
+    }
+    let arr = Pull.new("[123,]")
+    arr.enter_array()?
+    assert arr.next_elem_kind()? is .Some(.Number)
+    let inner_bad = match try arr.read_str() {
+        .Ok(_) => { assert false; return }
+        .Err(b) => b,
+    }
+    assert inner_bad.found is Token.Number
+}

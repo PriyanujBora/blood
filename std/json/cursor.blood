@@ -2066,7 +2066,7 @@ priv fn std.json.Pull.read_str_slow(mut p: std.json.Pull) -> str fails { std.jso
         return p.read_str_from(start, stop)?
     }
     let tmp: u64 = start
-    fail json_bad_at(p.src, mut tmp, start, "str")
+    fail json_bad_at_delim(p.src, mut tmp, start, "str", delim_for_depth(p.depth))
 }
 
 /// Validates, consumes, and unescapes a JSON string (honoring the parser's `Surrogates` policy) at the
