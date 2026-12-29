@@ -132,8 +132,9 @@ priv fn j_modify_object(mut doc: JDoc, mut members: Vec<JMember>, step: JStep, s
     let .Key(k, raw) = step else { return 0 }
     let raw_view: Option<[u8]> = match raw { .Some(rv) => .Some(rv.view_of()), .None => .None }
     let hit: Option<u64> = .None
+    let want: [u8] = until_nul(k.view_of())
     for i in 0..members.len() {
-        if members[i].key_dec.view_of().eq(k.view_of()) { hit = .Some(i); break }
+        if until_nul(members[i].key_dec.view_of()).eq(want) { hit = .Some(i); break }
     }
     if hit is .Some(hi) {
         if last {
@@ -767,7 +768,7 @@ priv fn eval_json_arrow(q: Query, row: RowView, op: u8, a: Val, b: Val, mut tmp:
         match doc.nodes[doc.root].kind {
             .Object(members) => {
                 let found: Option<u64> = .None
-                for m in members { if m.key_dec.view_of().eq(kb) { found = .Some(m.val); break } }
+                for m in members { if until_nul(m.key_dec.view_of()).eq(kb) { found = .Some(m.val); break } }
                 found
             }
             _ => .None,

@@ -2721,3 +2721,24 @@ test "guard_expr_may_fail preserves ExprWalk.GuardMayFail bounds and fail-closed
     assert guard_expr_may_fail(q, both, vt, 0)
     assert guard_expr_may_fail(q, both, p, MAX_EXPR_DEPTH - 1)
 }
+
+test "json1 object key matching stops at embedded NUL" {
+    provide { std.sys.MemFs } {
+        let db = Database.open_writer("/jtvf_nul_key.db", "/")?
+        defer Database.close(move db)
+
+        jtvf_one(mut db, "arrow2_real", "SELECT '{\"1.5\\u0000x\":9}' ->> 1.5", "9")
+        jtvf_one(mut db, "arrow_real", "SELECT '{\"1.5\\u0000x\":9}' -> 1.5", "9")
+        jtvf_one(mut db, "extract_a", "SELECT json_extract('{\"a\\u0000x\":9}', '$.a')", "9")
+        jtvf_one(mut db, "extract_ay", "SELECT json_extract('{\"a\\u0000x\":9}', '$.\"a\\u0000y\"')", "9")
+        jtvf_one(mut db, "type_a", "SELECT json_type('{\"a\\u0000x\":9}', '$.a')", "integer")
+        jtvf_one(mut db, "arrow2_path", "SELECT '{\"a\\u0000x\":9}' ->> '$.a'", "9")
+        jtvf_one(mut db, "set_a", "SELECT json_set('{\"a\\u0000x\":1}', '$.a', 2)", "{\"a\\u0000x\":2}")
+        jtvf_one(mut db, "insert_a", "SELECT json_insert('{\"a\\u0000x\":1}', '$.a', 2)", "{\"a\\u0000x\":1}")
+        jtvf_one(mut db, "replace_a", "SELECT json_replace('{\"a\\u0000x\":1}', '$.a', 2)", "{\"a\\u0000x\":2}")
+        jtvf_one(mut db, "remove_a", "SELECT json_remove('{\"a\\u0000x\":1}', '$.\"a\"')", "{}")
+        jtvf_one(mut db, "patch_a", "SELECT json_patch('{\"a\\u0000x\":1}', '{\"a\":2}')", "{\"a\\u0000x\":2}")
+        jtvf_one(mut db, "patch_ay", "SELECT json_patch('{\"a\\u0000x\":1}', '{\"a\\u0000y\":2}')", "{\"a\\u0000x\":2}")
+        jtvf_one(mut db, "patch_null", "SELECT json_patch('{\"a\\u0000x\":1}', '{\"a\":null}')", "{}")
+    }
+}
