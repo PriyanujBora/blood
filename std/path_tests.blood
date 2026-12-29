@@ -529,6 +529,17 @@ test "join_in roots a forward-slash child on a verbatim base with a backslash, s
     // Relative child with '/' stays unchanged on a verbatim base; device base ending in '/' is preserved.
     assert std.path.join_in(w, "\\\\?\\C:\\dir", "foo/bar") == "\\\\?\\C:\\dir\\foo/bar"
     assert std.path.join_in(w, "\\\\.\\pipe/", "x") == "\\\\.\\pipe/x"
+    // Bare verbatim and device prefixes already end in a separator; rooted children must not duplicate it.
+    assert std.path.join_in(w, "\\\\?\\", "\\foo") == "\\\\?\\foo"
+    assert std.path.join_in(w, "\\\\?\\", "/foo") == "\\\\?\\foo"
+    assert std.path.join_in(w, "\\\\?\\", "\\") == "\\\\?\\"
+    assert std.path.join_in(w, "\\\\?\\", "/") == "\\\\?\\"
+    assert std.path.join_in(w, "\\\\?\\", "foo") == "\\\\?\\foo"
+    assert std.path.join_in(w, "\\\\.\\", "\\foo") == "\\\\.\\foo"
+    assert std.path.join_in(w, "\\\\.\\", "/foo") == "\\\\.\\foo"
+    assert std.path.join_in(w, "\\\\.\\", "foo") == "\\\\.\\foo"
+    assert std.path.join_in(w, "//./", "/foo") == "//./foo"
+    assert std.path.join_in(w, "//?/", "\\foo") == "//?/foo"
     // Non-verbatim '?' device prefixes must not be promoted to literal '\\?\\' by win_prefix_str.
     assert std.path.resolve_start_in(w, "C:\\work", "//?/C:/dir").prefix == "//?/C:"
     assert std.path.resolve_start_in(w, "C:\\work", "\\\\?/C:/dir").prefix == "\\\\?/C:"
