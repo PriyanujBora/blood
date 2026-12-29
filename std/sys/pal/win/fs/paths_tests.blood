@@ -211,3 +211,8 @@ test "win_classify_rel_base distinguishes base, drive-relative, and standalone p
     }
     assert win_classify_rel_base("child") is .Base
 }
+
+test "win_join_wide_rel preserves literal slash in strict verbatim bases" {
+    assert join_wide_rel_utf8("\\\\?\\C:\\dir/sub", "file.txt")? == "\\\\?\\C:\\dir/sub\\file.txt"
+    assert join_wide_rel_utf8("\\\\?\\C:\\dir/sub/", "file.txt")? == "\\\\?\\C:\\dir/sub/\\file.txt"
+}
